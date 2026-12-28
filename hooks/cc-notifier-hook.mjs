@@ -85,12 +85,13 @@ async function main() {
     const answered = takeWaiting(marker, waiting, input)
     if (!answered) return
     // 外してから読み直す（同時に答えが出たときに、どちらのフックも送らずに終わらないように）
-    const [remaining] = readWaiting(marker) ?? []
+    const remaining = readWaiting(marker)?.at(-1)
     if (remaining) {
       // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
-      // 通知には、最後に届いた待ちの本文が出ている。それに答えが出たのなら、残っている待ちの本文で出し直す
-      // 同じ本文なら、出し直しても変わらない（端末を振動させるだけになる）
-      if (!remaining.message || remaining.message === answered.message) return
+      // 通知に出ているのは、最後に届いた待ちの本文。それに答えが出たときだけ、残っている待ちの本文で出し直す
+      // （先に届いたほうに答えが出たのなら、通知はもう残っている待ちのもの）
+      const shown = waiting.at(-1)
+      if (answered.file !== shown.file || !remaining.message || remaining.message === answered.message) return
       sent = 'wait'
       message = remaining.message
     } else {

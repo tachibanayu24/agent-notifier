@@ -254,12 +254,14 @@ export function forget(dir, sessionId) {
   rmSync(join(dir, `${sessionId}.json`), { force: true })
 }
 
-/** プロセスの分からないセッションを、出来事が届かなくなってから、動いているかもしれないものとして扱う長さ */
-const UNKNOWN_FOR_MS = 24 * 3600_000
+/** プロセスの分からないセッションを、出来事が届かなくなってから、動いているものとして扱う長さ */
+const UNKNOWN_FOR_MS = 7 * 24 * 3600_000
 
 /**
  * フックが書き残したセッションのうち、生きているものの ID。分からなければ null。落ちたセッションのファイルは捨てる。
- * プロセスの分からないセッションがあるあいだは、どれが落ちたかを決められないので、分からないとする。
+ * プロセスの分からないセッション（プロセスを見つけられなかった、常駐のプロセスに任されている）は、
+ * 落ちたかどうかを確かめられないので、終わりの出来事が届くまで生きているものとして扱う。
+ * 終わりの出来事を送れずに落ちたものが残り続けないように、出来事が長く届かなければ捨てる。
  */
 export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
   let names
@@ -272,20 +274,20 @@ export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
   if (names.length === 0) return []
   const { sessions, complete } = readSessions(dir)
   if (!complete) return null
-  let unknown = false
+  const unknown = []
   for (const session of sessions) {
     if (session.pid !== null) continue
-    const path = join(dir, `${session.sessionId}.json`)
     try {
-      if (now - statSync(path).mtimeMs < UNKNOWN_FOR_MS) unknown = true
-      else rmSync(path, { force: true })
+      // 書き残したファイルは、出来事のたびに書き直す
+      if (now - statSync(join(dir, `${session.sessionId}.json`)).mtimeMs < UNKNOWN_FOR_MS) unknown.push(session.sessionId)
     } catch {
       // ほかのフックが消した
     }
   }
-  if (unknown) return null
-  const alive = aliveSessionIds(dir, processStarts)
-  if (alive) for (const name of names) if (!alive.includes(basename(name, '.json'))) rmSync(join(dir, name), { force: true })
+  const running = aliveSessionIds(dir, processStarts)
+  if (!running) return null
+  const alive = [...running, ...unknown]
+  for (const name of names) if (!alive.includes(basename(name, '.json'))) rmSync(join(dir, name), { force: true })
   return alive
 }
 

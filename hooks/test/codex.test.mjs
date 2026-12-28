@@ -125,16 +125,20 @@ test('生きているセッションだけを返し、落ちたセッション�
   assert.deepEqual(readdirSync(dir), ['live.json'])
 })
 
-test('プロセスの分からないセッションがあるあいだは、生きているセッションが分からないとする', () => {
-  // 分かった分だけを送ると、動いているのにプロセスを見つけられなかったセッションが消される
+test('プロセスの分からないセッションは、終わりの出来事が届くまで生きているものとして扱う', () => {
+  // 動いているのにプロセスを見つけられなかったセッションや、常駐のプロセスに任されたセッションを消さない
   const dir = join(tmp, 'sessions')
   remember(dir, 'live', { pid: 1, procStart: 'Fri Dec 25 00:15:20 2026' })
+  remember(dir, 'dead', { pid: 2, procStart: 'Fri Dec 25 00:15:20 2026' })
   remember(dir, 'unknown', null)
   const starts = () => new Map([[1, null]])
-  assert.equal(aliveTrackedSessionIds(dir, starts), null)
+  const day = 24 * 3600_000
+  assert.deepEqual(aliveTrackedSessionIds(dir, starts).sort(), ['live', 'unknown'])
+  // 確認待ちのまま週末を越えても消さない
+  assert.deepEqual(aliveTrackedSessionIds(dir, starts, Date.now() + 3 * day).sort(), ['live', 'unknown'])
   assert.deepEqual(readdirSync(dir).sort(), ['live.json', 'unknown.json'])
   // 終わりの出来事を送れずに落ちたものが、いつまでも残らないようにする
-  assert.deepEqual(aliveTrackedSessionIds(dir, starts, Date.now() + 25 * 3600_000), ['live'])
+  assert.deepEqual(aliveTrackedSessionIds(dir, starts, Date.now() + 8 * day), ['live'])
   assert.deepEqual(readdirSync(dir), ['live.json'])
 })
 
@@ -315,6 +319,20 @@ test('常駐の app-server を見分ける', () => {
   assert.equal(isDaemon('codex -c model=x'), false)
   assert.equal(isDaemon('codex resume my-app-server-notes'), false)
   assert.equal(isDaemon(''), false)
+})
+
+test('先に届いた確認待ちに答えが出ても、通知に出ている後の確認待ちを送り直さない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1', tool_name: 'Bash' }
+  await run([{ ...base, hook_event_name: 'PermissionRequest', agent_id: 'a', tool_input: { description: 'a の理由' } }])
+  // ファイルの名前（時刻）で、届いた順が決まる
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await run([
+    { ...base, hook_event_name: 'PermissionRequest', agent_id: 'b', tool_input: { description: 'b の理由' } },
+    { ...base, hook_event_name: 'PostToolUse', agent_id: 'a' },
+  ])
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'a の理由'], ['wait', 'b の理由']])
+  assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor), ['b'])
 })
 
 test('codex exec は送らない', async (t) => {
