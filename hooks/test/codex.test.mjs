@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { codex, eventFor, isHeadless, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
+import { codex, eventFor, isDaemon, isHeadless, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
 import { aliveTrackedSessionIds, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
 
@@ -125,16 +125,20 @@ test('生きているセッションだけを返し、落ちたセッション�
   assert.deepEqual(readdirSync(dir), ['live.json'])
 })
 
-test('プロセスの分からないセッションがあるあいだは、生きているセッションが分からないとする', () => {
-  // 分かった分だけを送ると、動いているのにプロセスを見つけられなかったセッションが消される
+test('プロセスの分からないセッションは、終わりの出来事が届くまで生きているものとして扱う', () => {
+  // 動いているのにプロセスを見つけられなかったセッションや、常駐のプロセスに任されたセッションを消さない
   const dir = join(tmp, 'sessions')
   remember(dir, 'live', { pid: 1, procStart: 'Fri Dec 25 00:15:20 2026' })
+  remember(dir, 'dead', { pid: 2, procStart: 'Fri Dec 25 00:15:20 2026' })
   remember(dir, 'unknown', null)
   const starts = () => new Map([[1, null]])
-  assert.equal(aliveTrackedSessionIds(dir, starts), null)
+  const day = 24 * 3600_000
+  assert.deepEqual(aliveTrackedSessionIds(dir, starts).sort(), ['live', 'unknown'])
+  // 確認待ちのまま週末を越えても消さない
+  assert.deepEqual(aliveTrackedSessionIds(dir, starts, Date.now() + 3 * day).sort(), ['live', 'unknown'])
   assert.deepEqual(readdirSync(dir).sort(), ['live.json', 'unknown.json'])
   // 終わりの出来事を送れずに落ちたものが、いつまでも残らないようにする
-  assert.deepEqual(aliveTrackedSessionIds(dir, starts, Date.now() + 25 * 3600_000), ['live'])
+  assert.deepEqual(aliveTrackedSessionIds(dir, starts, Date.now() + 8 * day), ['live'])
   assert.deepEqual(readdirSync(dir), ['live.json'])
 })
 
@@ -222,14 +226,15 @@ test('本体とサブエージェントが同時に待っているときは、�
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
   const bash = { ...base, tool_name: 'Bash', tool_input: {} }
   await run([
-    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'a' },
-    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'b' },
+    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'a', tool_input: { description: 'a の理由' } },
+    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'b', tool_input: { description: 'b の理由' } },
     { ...bash, hook_event_name: 'PostToolUse', agent_id: 'b' },
   ])
-  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait'])
+  // b に答えが出たら、通知に出ている b の本文を、まだ待っている a の本文で出し直す
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'a の理由'], ['wait', 'b の理由'], ['wait', 'a の理由']])
   assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map(({ actor, tool }) => [actor, tool]), [['a', 'Bash']])
   await run([{ ...bash, hook_event_name: 'PostToolUse', agent_id: 'a' }])
-  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'resume'])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'wait', 'resume'])
   assert.ok(!existsSync(join(tmp, '.cache/cc-notifier/waiting/s1')))
 })
 
@@ -266,6 +271,82 @@ test('同じツールの確認待ち 2 件に、同時に答えが出ても、�
   assert.deepEqual([takeWaiting(dir, seen, input)?.file, takeWaiting(dir, seen, input)?.file], ['1-1.json', '2-2.json'])
   assert.equal(takeWaiting(dir, seen, input), null)
   assert.equal(readWaiting(dir), null)
+})
+
+test('サブエージェントが指示を受けても、ほかのサブエージェントの確認待ちを解除しない', async (t) => {
+  // Codex は、サブエージェントへの指示でも UserPromptSubmit を、親の session_id と agent_id を付けて呼ぶ
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([
+    { ...base, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: {}, agent_id: 'a' },
+    { ...base, hook_event_name: 'UserPromptSubmit', agent_id: 'b' },
+    { ...base, hook_event_name: 'Stop', agent_id: 'b' },
+  ])
+  assert.deepEqual(received.map((b) => b.event), ['wait'])
+  assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor), ['a'])
+})
+
+test('答えを待たずに終わる質問は、本人の次の入力まで確認待ちのままにする', async (t) => {
+  // 0.180.0 の既定のモデルは request_user_input_async を使う。質問を出すとツールも手番も終わる
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const ask = { ...base, tool_name: 'request_user_input_async', tool_input: { questions: [{ title: 'どちらにしますか' }] } }
+  await run([
+    { ...ask, hook_event_name: 'PreToolUse' },
+    { ...ask, hook_event_name: 'PostToolUse', tool_response: { accepted: true } },
+    { ...base, hook_event_name: 'Stop', last_assistant_message: '質問しました' },
+  ])
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'どちらにしますか']])
+  assert.equal(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).length, 1)
+  await run([{ ...base, hook_event_name: 'UserPromptSubmit' }, { ...base, hook_event_name: 'Stop' }])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'prompt', 'stop'])
+  assert.equal(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')), null)
+})
+
+test('質問のあとも作業を続けてから終わった手番は、最後の発言で確認待ちを送り直す', async (t) => {
+  // モデルは、答えを待たずに、仮定を置いて作業を続けることがある。終わったことが伝わらないと、完了に気づけない
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const dir = join(tmp, '.cache/cc-notifier/waiting/s1')
+  await run([{ ...base, hook_event_name: 'PreToolUse', tool_name: 'request_user_input_async', tool_input: { questions: [{ title: 'どの DB にしますか' }] } }])
+  // 質問を 1 分前に出したことにする（待ちができた時刻は、ファイルの名前にある）
+  const [file] = readdirSync(dir)
+  renameSync(join(dir, file), join(dir, `${Date.now() - 60_000}-1.json`))
+  await run([{ ...base, hook_event_name: 'Stop', last_assistant_message: 'A と仮定して終えました' }])
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'どの DB にしますか'], ['wait', 'A と仮定して終えました']])
+  assert.equal(readWaiting(dir).length, 1)
+})
+
+test('答えを待たずに終わる質問のあとに本人が止めたら、確認待ちを解除する', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([
+    { ...base, hook_event_name: 'PreToolUse', tool_name: 'request_user_input_async', tool_input: { questions: [{ title: 'q' }] } },
+    { ...base, hook_event_name: 'Interrupt' },
+  ])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'stop'])
+})
+
+test('常駐の app-server を見分ける', () => {
+  assert.equal(isDaemon('/opt/homebrew/bin/codex app-server --listen unix://x'), true)
+  assert.equal(isDaemon('codex app-server'), true)
+  assert.equal(isDaemon('codex -c model=x'), false)
+  assert.equal(isDaemon('codex resume my-app-server-notes'), false)
+  assert.equal(isDaemon(''), false)
+})
+
+test('先に届いた確認待ちに答えが出ても、通知に出ている後の確認待ちを送り直さない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1', tool_name: 'Bash' }
+  await run([{ ...base, hook_event_name: 'PermissionRequest', agent_id: 'a', tool_input: { description: 'a の理由' } }])
+  // ファイルの名前（時刻）で、届いた順が決まる
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await run([
+    { ...base, hook_event_name: 'PermissionRequest', agent_id: 'b', tool_input: { description: 'b の理由' } },
+    { ...base, hook_event_name: 'PostToolUse', agent_id: 'a' },
+  ])
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'a の理由'], ['wait', 'b の理由']])
+  assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor), ['b'])
 })
 
 test('codex exec は送らない', async (t) => {

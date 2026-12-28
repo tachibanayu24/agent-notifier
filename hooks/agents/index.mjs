@@ -23,6 +23,8 @@
 // `input` は、フックが標準入力で受け取る JSON。session_id、cwd、hook_event_name の名前が違うエージェントは、
 // 定義に `normalize(input)` を足して、この 3 つの名前にそろえた入力を返す。
 // ツールの名前（tool_name）と、サブエージェントの ID（agent_id）も、あれば同じ名前にそろえる。
+// open が返すものに `detached: true` を足すと、フックの環境変数（cmux のワークスペース）を、そのセッションのものとして使わない。
+// agent_id のある入力は、確認待ちとその答えだけを送る（サブエージェントの始まりと終わりは、セッションの手番ではない）。
 // `where` は `{home, env}`。
 
 import { findAncestor } from '../lib.mjs'

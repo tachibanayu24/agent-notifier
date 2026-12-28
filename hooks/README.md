@@ -34,7 +34,7 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
     }
     ```
 
-3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PreToolUse`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 8 つを足す。形は上と同じで、コマンドの最後にエージェントの名前（`codex`）を付ける。名前を省くと Claude Code として扱う。`PreToolUse` は本人への質問を拾うためのもので、`"matcher": "^request_user_input$"` を付けて、ほかのツールでは呼ばれないようにする
+3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PreToolUse`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 8 つを足す。形は上と同じで、コマンドの最後にエージェントの名前（`codex`）を付ける。名前を省くと Claude Code として扱う。`PreToolUse` は本人への質問を拾うためのもので、`"matcher": "^request_user_input(_async)?$"` を付けて、ほかのツールでは呼ばれないようにする
 
     ```json
     "Stop": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs codex", "timeout": 10 }] }]
@@ -56,14 +56,17 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 
 - どのフックで何を送るかは、リポジトリの [README.md](../README.md) の表のとおり
 - PostToolUse はツールの実行のたびに呼ばれる。確認待ちの目印（`~/.cache/cc-notifier/waiting/<セッション ID>/`）が無ければ、設定も読まず、何も送らずに終わる
-- 目印は、待ち 1 件を 1 ファイルにして、待っているサブエージェントとツールの名前を書く（並んで動くフックが、互いの待ちを上書きしないため）。同じツールが、同じところ（本体か、同じサブエージェント）で動いたら、その待ちを 1 件外す。待ちが 1 件も無くなったときだけ、再開として送る。再開が届かなかったら目印を戻し、次のツールの実行でもう一度送る
+- 目印は、待ち 1 件を 1 ファイルにして、待っているサブエージェントとツールの名前を書く（並んで動くフックが、互いの待ちを上書きしないため）。同じツールが、同じところ（本体か、同じサブエージェント）で動いたら、その待ちを 1 件外す。待ちが 1 件も無くなったときだけ、再開として送る。まだ待ちが残っていて、答えが出たのが最後に届いた待ち（通知に出ている本文）なら、残っている待ちの本文で確認待ちを送り直す。再開が届かなかったら目印を戻し、次のツールの実行でもう一度送る
 - バックエンドに届かなかった出来事（つながらない、5xx）は、もう 1 回だけ送る。それでも届かなければ、あきらめる
 - 送り先は `https://` だけ（共有シークレットを平文で流さないため）。このマシン自身（`http://localhost`、`http://127.0.0.1`）は例外
+- Codex の質問のツールには、答えを待つもの（`request_user_input`）と、質問を出してすぐ終わるもの（`request_user_input_async`）がある。後者は、ツールが終わっても手番が終わっても答えが出ていないので、本人の次の入力まで確認待ちのままにする。その手番の終わりは送らない。ただし、質問から 30 秒より後に終わった手番（答えを待たずに作業を続けた）は、最後の発言を本文にして、確認待ちを送り直す
+- 引数なしで起動した `codex` は、常駐の `codex app-server` の下でフックを呼ぶ。環境変数が別の端末のものなので、ワークスペースの名前は付けず（題はディレクトリ名になる）、プロセスからセッションの生死を決めない
+- サブエージェントのフック（`agent_id` が付く）は、確認待ちとその答えだけを送る。サブエージェントが指示を受けた、終わった、失敗した、は、セッションの手番の始まりや終わりではない
 - 出来事には、フックが呼ばれた時刻を付ける。バックエンドは、この時刻の順に反映する
 - セッションの名前は `~/.claude/sessions/*.json` から、ワークスペースの名前は `cmux workspace list --json` から取る
-- Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、エージェントごとの生きているセッションを付けて送る。Codex のプロセスを見つけられなかったセッションがあるあいだは、Codex の一覧を送らない（動いているセッションを消さないため）
+- Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、エージェントごとの生きているセッションを付けて送る。Codex のプロセスを見つけられなかったセッションは、終わりの出来事が届くまで（出来事が 7 日届かなければそこまで）、生きているものとして送る
 - `codex exec` は、会話記録の 1 行目にある起動のしかた（`source`、`originator`）で見分けて、送らない。会話記録を読めないセッションは、人が向き合っているものとして送る
-- `claude -p` と Agent SDK は、セッションのファイルの `entrypoint`（`sdk-cli` など）で見分けて、送らない（`kind` は、`claude -p` でも `interactive` になる）
+- `claude -p` と Agent SDK は、セッションのファイルの `entrypoint`（`sdk-cli` など）で見分けて、送らない（`kind` は、`claude -p` でも `interactive` になる）。Remote Control につながっているセッションは、`entrypoint` が何であっても送る
 - Claude Code のセッションの一覧は `~/.claude/sessions/` から読む。`CLAUDE_CONFIG_DIR` で別のディレクトリを使ったことがあれば、それも読む（使ったディレクトリは `~/.cache/cc-notifier/claude-config-dirs/` に書き残す）
 - Codex のセッションには名前と開く URL を付けない。通知をタップするとアプリが開く
 - Claude Code の通知をタップしたときに開く URL は、環境変数 `CLAUDE_CODE_BRIDGE_SESSION_ID`（Remote Control につながっているときだけ入る）から作る

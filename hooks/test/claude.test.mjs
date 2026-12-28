@@ -344,6 +344,16 @@ test('人が向き合っていないセッションは送らない', async (t) =
   assert.equal(received.length, 0)
 })
 
+test('Remote Control につながっているセッションは、起動のしかたが sdk でも送る', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
+  writeFileSync(join(tmp, '.claude/sessions/1.json'), JSON.stringify({ sessionId: 's1', kind: 'interactive', entrypoint: 'sdk-cli', bridgeSessionId: 'session_01X', pid: process.pid }))
+  await runHook({ hook_event_name: 'Stop', session_id: 's1', cwd: '/x' }, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['stop'])
+})
+
 test('バックグラウンドのセッションは、本人の答えを待つので送る', async (t) => {
   const { server, received, port } = await receiver()
   t.after(() => server.close())
@@ -370,6 +380,18 @@ test('本人が止めた手番と、失敗で終わった手番を送る', async
   await runHook({ ...base, hook_event_name: 'Interrupt', source: 'user', reason: 'stop' }, tmp)
   await runHook({ ...base, hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: 'API Error' }, tmp)
   assert.deepEqual(received.map((r) => [r.body.event, r.body.turn_seconds, r.body.message]), [['stop', 0, null], ['fail', null, 'API Error']])
+})
+
+test('サブエージェントの失敗や終わりは、セッションの出来事として送らない', async (t) => {
+  // サブエージェントが API のエラーで終わっても、親は動き続ける
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const base = { session_id: 's1', cwd: '/x', agent_id: 'sub1' }
+  await runHook({ ...base, hook_event_name: 'StopFailure', error: 'invalid_request', last_assistant_message: 'API Error: 400' }, tmp)
+  await runHook({ ...base, hook_event_name: 'Stop' }, tmp)
+  await runHook({ ...base, hook_event_name: 'Interrupt', source: 'system' }, tmp)
+  assert.equal(received.length, 0)
 })
 
 test('本人以外が止めた手番は、ふつうの手番の終わりとして送る', async (t) => {

@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { addWaiting, backendUrl, buildEvent, clearWaiting, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
+import { actorOf, addWaiting, backendUrl, buildEvent, clearWaiting, clearWaitingAtStop, clip, loadConfig, readWaiting, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -23,6 +23,9 @@ async function readStdin() {
   for await (const chunk of process.stdin) chunks.push(chunk)
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
+
+/** 質問を出してからこの長さ（ミリ秒）のうちに終わった手番は、質問を出して終わっただけとみなす */
+const STILL_ASKING_MS = 30_000
 
 /** フックが始まってから終わるまでの長さの上限（ミリ秒）。エージェントは、登録された期限（10 秒）でフックを打ち切る */
 const BUDGET_MS = 9000
@@ -64,6 +67,9 @@ async function main() {
   const waiting = readWaiting(marker)
   const event = agent.eventFor(input, waiting)
   if (!event) return
+  // サブエージェントのフックも、親と同じ session_id で届く。サブエージェントが指示を受けた、終わった、失敗した、は
+  // セッションの手番の始まりや終わりではない。本人に関係するのは、確認待ちとその答えだけ
+  if (actorOf(input) !== '' && event !== 'wait' && event !== 'resume') return
 
   const config = loadConfig(CONFIG)
   const url = backendUrl(config)
@@ -72,34 +78,59 @@ async function main() {
   const session = agent.open(input, event, where)
   if (session === false) return
 
-  let answered = null
+  // `sent` は実際に送る出来事。`restore` は、送れなかったときに戻す目印
+  let sent = event
+  let message = agent.messageFor(input, event)
+  let restore = null
   if (event === 'wait') {
-    addWaiting(marker, agent.waitingFor(input))
+    addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, 1000) : null })
   } else if (event === 'resume') {
-    answered = takeWaiting(marker, waiting, input)
-    // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
+    const answered = takeWaiting(marker, waiting, input)
+    if (!answered) return
     // 外してから読み直す（同時に答えが出たときに、どちらのフックも送らずに終わらないように）
-    if (!answered || readWaiting(marker)) return
+    const remaining = readWaiting(marker)?.at(-1)
+    if (remaining) {
+      // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
+      // 通知に出ているのは、最後に届いた待ちの本文。それに答えが出たときだけ、残っている待ちの本文で出し直す
+      // （先に届いたほうに答えが出たのなら、通知はもう残っている待ちのもの）
+      const shown = waiting.at(-1)
+      if (answered.file !== shown.file || !remaining.message || remaining.message === answered.message) return
+      sent = 'wait'
+      message = remaining.message
+    } else {
+      restore = answered
+    }
+  } else if ((event === 'stop' || event === 'fail') && !stoppedByUser(input)) {
+    // 本人の次の入力まで続く確認待ち（答えを待たずに終わる質問）があるあいだは、手番が終わっても確認待ちのままにする
+    // （手番の終わりを送ると、端末が確認待ちの通知を消す）
+    const asked = clearWaitingAtStop(marker, waiting).at(-1)
+    if (asked) {
+      // 質問のすぐあとに終わった手番は、質問の通知が出たばかりなので、何も送らない。
+      // 質問のあとも作業を続けてから終わった手番は、終わったことが分かるように、最後の発言を本文にして確認待ちを送り直す
+      if (at - asked.at < STILL_ASKING_MS) return
+      sent = 'wait'
+      message = message || asked.message
+    }
   } else {
     clearWaiting(marker)
   }
 
   // セッションの終わりと、エージェントがすぐ打ち切るフックは、間に合うように、cmux に聞かずに短い期限で送る
   const hurried = event === 'end' || agent.hurried(input)
-  const body = buildEvent(event, input, {
+  const body = buildEvent(sent, input, {
     agent,
     at,
     env: process.env,
     config,
     name: session.name,
-    workspace: hurried ? null : workspaceTitle(process.env),
+    workspace: hurried || session.detached ? null : workspaceTitle(process.env),
     alive: aliveSessionIds(where),
-    message: agent.messageFor(input, event),
+    message,
     seconds: event === 'stop' ? agent.turnSeconds(input, at) : null,
   })
   const res = await post(url, config.CC_NOTIFIER_SHARED_SECRET, body, hurried ? [2000] : [4000, 3000], at + BUDGET_MS)
   // 再開が届かなかったら、目印を戻す。次のツールの実行でもう一度送る
-  if (answered && !res?.ok) addWaiting(marker, answered)
+  if (restore && !res?.ok) addWaiting(marker, restore)
 }
 
 main().catch(() => {}).finally(() => process.exit(0))

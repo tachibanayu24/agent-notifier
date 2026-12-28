@@ -63,7 +63,9 @@ export function backendUrl(config) {
  */
 export function answeredIndex(waiting, input) {
   const actor = actorOf(input)
-  return (waiting ?? []).findIndex((w) => (w.actor === null || w.actor === actor) && (w.tool === '' || w.tool === input?.tool_name))
+  return (waiting ?? []).findIndex(
+    (w) => !w.untilPrompt && (w.actor === null || w.actor === actor) && (w.tool === '' || w.tool === input?.tool_name),
+  )
 }
 
 export const answered = (waiting, input) => answeredIndex(waiting, input) >= 0
@@ -71,7 +73,7 @@ export const answered = (waiting, input) => answeredIndex(waiting, input) >= 0
 /**
  * 確認待ちの目印を読む。セッションごとのディレクトリに、待ち 1 件を 1 ファイルで置く
  * （並んで動くフックが、互いの待ちを上書きしないように、作ると消すだけで表す）。無ければ null。
- * 返す要素の `file` は、その待ちのファイル名。
+ * 返す要素の `file` は、その待ちのファイル名。古い順に並ぶ。
  */
 export function readWaiting(dir) {
   let names
@@ -79,7 +81,7 @@ export function readWaiting(dir) {
     names = readdirSync(dir)
   } catch (e) {
     // 前のバージョンのフックは、1 つのファイルに書いていた。何を待っているか分からない確認待ちとして扱う
-    return e.code === 'ENOTDIR' ? [{ actor: null, tool: '', file: null }] : null
+    return e.code === 'ENOTDIR' ? [{ actor: null, tool: '', message: null, file: null }] : null
   }
   const waiting = []
   for (const file of names.filter((name) => name.endsWith('.json')).sort()) {
@@ -90,17 +92,27 @@ export function readWaiting(dir) {
       continue // ほかのフックが消した
     }
     try {
-      const { actor, tool } = JSON.parse(text)
-      waiting.push({ actor: typeof actor === 'string' ? actor : null, tool: typeof tool === 'string' ? tool : '', file })
+      const { actor, tool, message, untilPrompt } = JSON.parse(text)
+      waiting.push({
+        actor: typeof actor === 'string' ? actor : null,
+        tool: typeof tool === 'string' ? tool : '',
+        message: typeof message === 'string' ? message : null,
+        untilPrompt: untilPrompt === true,
+        file,
+      })
     } catch {
-      waiting.push({ actor: null, tool: '', file })
+      waiting.push({ actor: null, tool: '', message: null, file })
     }
   }
   return waiting.length > 0 ? waiting : null
 }
 
-/** 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする */
-export function addWaiting(dir, { actor, tool }) {
+/**
+ * 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする。
+ * `message` は通知の本文。ほかの待ちに先に答えが出たときに、残った待ちの本文で通知を出し直すのに使う。
+ * `untilPrompt` は、ツールが終わっても手番が終わっても答えが出ておらず、本人の次の入力まで待ちが続くもの
+ */
+export function addWaiting(dir, { actor, tool, message = null, untilPrompt = false }) {
   try {
     mkdirSync(dir, { recursive: true })
   } catch {
@@ -110,7 +122,7 @@ export function addWaiting(dir, { actor, tool }) {
   }
   const path = join(dir, `${Date.now()}-${process.pid}.json`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool }))
+  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool, message, ...(untilPrompt ? { untilPrompt } : {}) }))
   renameSync(`${path}.tmp`, path)
 }
 
@@ -140,6 +152,17 @@ export function takeWaiting(dir, waiting, input) {
 }
 
 export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
+
+/**
+ * 手番が終わったときに、確認待ちを片付ける。本人の次の入力まで続く待ち（`untilPrompt`）は残して、古い順に返す。
+ * 返す要素の `at` は、その待ちができた時刻（ミリ秒）。
+ */
+export function clearWaitingAtStop(dir, waiting) {
+  const kept = (waiting ?? []).filter((w) => w.untilPrompt && w.file !== null)
+  if (kept.length === 0) clearWaiting(dir)
+  else for (const w of waiting) if (!kept.includes(w)) rmSync(join(dir, w.file), { force: true })
+  return kept.map((w) => ({ ...w, at: Number(w.file.split('-')[0]) }))
+}
 
 /** 会話記録の末尾。読めなければ null。 */
 export function readTail(path) {
@@ -228,12 +251,14 @@ export function forget(dir, sessionId) {
   rmSync(join(dir, `${sessionId}.json`), { force: true })
 }
 
-/** プロセスの分からないセッションを、出来事が届かなくなってから、動いているかもしれないものとして扱う長さ */
-const UNKNOWN_FOR_MS = 24 * 3600_000
+/** プロセスの分からないセッションを、出来事が届かなくなってから、動いているものとして扱う長さ */
+const UNKNOWN_FOR_MS = 7 * 24 * 3600_000
 
 /**
  * フックが書き残したセッションのうち、生きているものの ID。分からなければ null。落ちたセッションのファイルは捨てる。
- * プロセスの分からないセッションがあるあいだは、どれが落ちたかを決められないので、分からないとする。
+ * プロセスの分からないセッション（プロセスを見つけられなかった、常駐のプロセスに任されている）は、
+ * 落ちたかどうかを確かめられないので、終わりの出来事が届くまで生きているものとして扱う。
+ * 終わりの出来事を送れずに落ちたものが残り続けないように、出来事が長く届かなければ捨てる。
  */
 export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
   let names
@@ -246,20 +271,20 @@ export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
   if (names.length === 0) return []
   const { sessions, complete } = readSessions(dir)
   if (!complete) return null
-  let unknown = false
+  const unknown = []
   for (const session of sessions) {
     if (session.pid !== null) continue
-    const path = join(dir, `${session.sessionId}.json`)
     try {
-      if (now - statSync(path).mtimeMs < UNKNOWN_FOR_MS) unknown = true
-      else rmSync(path, { force: true })
+      // 書き残したファイルは、出来事のたびに書き直す
+      if (now - statSync(join(dir, `${session.sessionId}.json`)).mtimeMs < UNKNOWN_FOR_MS) unknown.push(session.sessionId)
     } catch {
       // ほかのフックが消した
     }
   }
-  if (unknown) return null
-  const alive = aliveSessionIds(dir, processStarts)
-  if (alive) for (const name of names) if (!alive.includes(basename(name, '.json'))) rmSync(join(dir, name), { force: true })
+  const running = aliveSessionIds(dir, processStarts)
+  if (!running) return null
+  const alive = [...running, ...unknown]
+  for (const name of names) if (!alive.includes(basename(name, '.json'))) rmSync(join(dir, name), { force: true })
   return alive
 }
 
@@ -308,6 +333,15 @@ function processInfo(pid) {
   })
   const found = /^\s*(\d+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)\s+(.+?)\s*$/.exec(out)
   return found ? { ppid: Number(found[1]), procStart: found[2], command: basename(found[3]) } : null
+}
+
+/** プロセスの引数を含むコマンドライン。聞けなければ空文字 */
+export function processArgs(pid, run = execFileSync) {
+  try {
+    return run('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
 }
 
 /**
