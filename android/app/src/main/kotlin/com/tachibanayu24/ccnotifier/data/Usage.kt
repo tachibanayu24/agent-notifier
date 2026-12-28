@@ -17,6 +17,10 @@ data class UsageAccount(
     val plan: String? = null,
     val windows: List<UsageWindow> = emptyList(),
     val extras: List<UsageExtra> = emptyList(),
+    /** 数字をそのまま信じてはいけない事情（止められている、取り直せない、など） */
+    val notice: String? = null,
+    /** 数字を取った時刻（ミリ秒） */
+    @SerialName("updated_at") val updatedAt: Long? = null,
 )
 
 @Serializable

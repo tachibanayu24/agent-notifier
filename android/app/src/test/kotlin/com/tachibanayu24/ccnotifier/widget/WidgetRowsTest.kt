@@ -55,7 +55,8 @@ class WidgetRowsTest {
         state: SessionState = SessionState.Working,
         since: Long = 0,
         url: String? = "https://claude.ai/code/session_$id",
-    ) = Session(id, machine, workspace, name, cwd, state, since, url)
+        agent: String? = "claude",
+    ) = Session(sessionId = id, machine = machine, agent = agent, workspace = workspace, name = name, cwd = cwd, state = state, since = since, url = url)
 
     @Test
     fun buildsRow() {
@@ -65,6 +66,7 @@ class WidgetRowsTest {
                 WidgetRow(
                     sessionId = "s1",
                     state = SessionState.Working,
+                    agent = "claude",
                     title = "Factory kitting",
                     name = "通知の実装",
                     machine = null,
@@ -74,6 +76,22 @@ class WidgetRowsTest {
             ),
             rows,
         )
+    }
+
+    @Test
+    fun rowCarriesTheAgentAndTreatsBlankAsUnknown() {
+        val rows = buildWidgetRows(
+            SessionsResponse(now = 0, sessions = listOf(session("a", agent = "codex"), session("b", agent = null), session("c", agent = " "))),
+        )
+        assertEquals(listOf("codex", null, null), rows.map { it.agent })
+    }
+
+    @Test
+    fun onlyHttpsUrlIsKept() {
+        val rows = buildWidgetRows(
+            SessionsResponse(now = 0, sessions = listOf(session("a", url = "intent://x"), session("b", url = ""), session("c", url = null))),
+        )
+        assertEquals(listOf(null, null, null), rows.map { it.url })
     }
 
     @Test

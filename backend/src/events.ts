@@ -2,52 +2,98 @@
 
 import type { Notification } from './notification.ts'
 
-export const EVENTS = ['start', 'prompt', 'wait', 'resume', 'stop', 'end'] as const
+export const EVENTS = ['start', 'prompt', 'wait', 'resume', 'stop', 'fail', 'end'] as const
 export type EventName = (typeof EVENTS)[number]
 export type State = 'working' | 'waiting' | 'idle'
 
 export interface HookEvent {
   machine: string
+  /** セッションを動かしているエージェント（`claude`、`codex` など）。フックの agents/ にある `id`。分からなければ null */
+  agent: string | null
   session_id: string
   event: EventName
+  /** 出来事がフックの側で起きた時刻（ミリ秒）。届いた順ではなく、この順で反映する。送られなければ null */
+  at: number | null
   cwd: string
   workspace: string | null
   name: string | null
-  /** Claude アプリでこのセッションを開く URL。Remote Control につながっていなければ null */
+  /** スマホでこのセッションを開く URL。開ける先が無ければ null */
   url: string | null
   message: string | null
   /** 本人の最後の入力からの秒数。分からなければ null */
   turn_seconds: number | null
-  /** そのマシンで生きているセッションの ID。これに無い行は消す。送られなければ null */
-  alive: string[] | null
+  /**
+   * そのマシンで生きているセッションの ID を、エージェントごとに分けたもの。
+   * 一覧のあるエージェントの行だけを、一覧と突き合わせて消す。一覧が分からないエージェントは入れない
+   */
+  alive: Record<string, string[]> | null
 }
 
 /** これより短い手番は、端末の前で見ているはずなので知らせない */
 export const MIN_TURN_SECONDS = 60
 export const BODY_LIMIT = 300
 
-const text = (value: unknown): string | null =>
-  typeof value === 'string' && value.length > 0 ? value : null
+/** 項目ごとの長さの上限。FCM の data は全体で 4096 バイトまでなので、題と本文に入る項目を短く抑える */
+const LIMITS = { machine: 80, session_id: 200, cwd: 1000, workspace: 120, name: 120, url: 500, message: 4000 }
+/** 1 つのエージェントについて受け取る、生きているセッションの数の上限 */
+const MAX_ALIVE = 1000
+
+/** 文字列でない、空、長すぎるものは null */
+const text = (value: unknown, max: number): string | null =>
+  typeof value === 'string' && value.length > 0 && value.length <= max ? value : null
+
+/** 長すぎるものは切って受け取る文字列 */
+const cutText = (value: unknown, max: number): string | null =>
+  typeof value === 'string' && value.length > 0 ? clip(value, max) : null
+
+/** 長さを `max` 文字までにする。絵文字の途中で切ると、FCM に送れない文字列になる */
+export const clip = (value: string, max: number): string => value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
+
+/** エージェントの名前。ここでは一覧を持たず、形だけを見る。エージェントを足すときにバックエンドを変えずに済ませるため */
+const agentId = (value: unknown): string | null =>
+  typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value) ? value : null
+
+/** 端末で開かせる URL。https だけを通す */
+const httpsUrl = (value: unknown): string | null => {
+  const url = text(value, LIMITS.url)
+  return url !== null && /^https:\/\/[^\s]+$/.test(url) ? url : null
+}
+
+/**
+ * 生きているセッションの一覧。行を消すのに使うので、形のおかしい一覧は、分かる分だけを使わずに丸ごと捨てる。
+ * どのエージェントの一覧も使えなければ null
+ */
+function parseAlive(value: unknown): Record<string, string[]> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const alive: Record<string, string[]> = {}
+  for (const [agent, ids] of Object.entries(value)) {
+    if (agentId(agent) === null || !Array.isArray(ids) || ids.length > MAX_ALIVE) continue
+    if (ids.every((id): id is string => text(id, LIMITS.session_id) !== null)) alive[agent] = ids
+  }
+  return Object.keys(alive).length > 0 ? alive : null
+}
 
 export function parseEvent(body: unknown): HookEvent | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
-  const machine = text(b.machine)
-  const session_id = text(b.session_id)
-  const cwd = text(b.cwd)
+  const machine = text(b.machine, LIMITS.machine)
+  const session_id = text(b.session_id, LIMITS.session_id)
+  const cwd = cutText(b.cwd, LIMITS.cwd)
   const event = EVENTS.find((e) => e === b.event)
   if (!machine || !session_id || !cwd || !event) return null
   return {
     machine,
+    agent: agentId(b.agent),
     session_id,
     event,
+    at: typeof b.at === 'number' && Number.isFinite(b.at) && b.at > 0 ? Math.round(b.at) : null,
     cwd,
-    workspace: text(b.workspace),
-    name: text(b.name),
-    url: text(b.url),
-    message: text(b.message),
+    workspace: cutText(b.workspace, LIMITS.workspace),
+    name: cutText(b.name, LIMITS.name),
+    url: httpsUrl(b.url),
+    message: cutText(b.message, LIMITS.message),
     turn_seconds: typeof b.turn_seconds === 'number' && Number.isFinite(b.turn_seconds) ? b.turn_seconds : null,
-    alive: Array.isArray(b.alive) ? b.alive.filter((id): id is string => typeof id === 'string') : null,
+    alive: parseAlive(b.alive),
   }
 }
 
@@ -63,6 +109,7 @@ export function stateAfter(event: EventName): State | null {
     case 'wait':
       return 'waiting'
     case 'stop':
+    case 'fail':
       return 'idle'
     case 'end':
       return null
@@ -71,7 +118,7 @@ export function stateAfter(event: EventName): State | null {
 
 function cut(message: string | null): string {
   const flat = (message ?? '').split(/\s+/).filter(Boolean).join(' ')
-  return flat.length > BODY_LIMIT ? flat.slice(0, BODY_LIMIT - 1) + '…' : flat
+  return flat.length > BODY_LIMIT ? clip(flat, BODY_LIMIT - 1) + '…' : flat
 }
 
 interface Place {
@@ -81,36 +128,40 @@ interface Place {
 }
 
 /** 題に付ける目印。対応が要るものには絵文字を付けて、数の多い DONE の中で見分けられるようにする */
-const LABELS: Record<Notification['kind'], string> = { done: '[DONE]', wait: '✋ [WAIT]', help: '🆘 [HELP]' }
+const LABELS = { done: '[DONE]', wait: '✋ [WAIT]', fail: '⚠️ [FAIL]', help: '🆘 [HELP]' }
 
-function titleFor(kind: Notification['kind'], place: Place, machineCount: number): string {
-  const name = place.workspace ?? place.cwd.split('/').filter(Boolean).pop() ?? 'Claude Code'
+function titleFor(label: keyof typeof LABELS, place: Place, machineCount: number): string {
+  const name = place.workspace ?? place.cwd.split('/').filter(Boolean).pop() ?? place.machine
   const machine = machineCount > 1 ? ` · ${place.machine}` : ''
-  return `${LABELS[kind]} ${name}${machine}`
+  return `${LABELS[label]} ${name}${machine}`
 }
 
 export function notificationFor(e: HookEvent, machineCount: number): Notification | null {
-  let kind: Notification['kind']
+  let label: 'done' | 'wait' | 'fail'
   if (e.event === 'stop') {
     if (e.turn_seconds !== null && e.turn_seconds < MIN_TURN_SECONDS) return null
-    kind = 'done'
-  } else if (e.event === 'wait') {
-    kind = 'wait'
+    label = 'done'
+  } else if (e.event === 'wait' || e.event === 'fail') {
+    label = e.event
   } else {
     return null
   }
   return {
-    kind,
-    title: titleFor(kind, e, machineCount),
-    body: cut(e.message) || (kind === 'done' ? 'DONE' : 'WAIT'),
+    // 失敗で止まった手番は、本人が見るまで進まないので、対応が要るものとして出す
+    kind: label === 'done' ? 'done' : 'wait',
+    title: titleFor(label, e, machineCount),
+    body: cut(e.message) || LABELS[label].replace(/^.*\[|\]$/g, ''),
     url: e.url ?? '',
     session_id: e.session_id,
+    ...(e.agent === null ? {} : { agent: e.agent }),
   }
 }
 
 /** LLM が、本人を呼ぶために自分から送るもの。セッションの状態は変えない */
 export interface HelpRequest {
   machine: string
+  /** 呼んだエージェント。エージェントの外から呼んだときは null */
+  agent: string | null
   cwd: string
   workspace: string | null
   /** 呼んだセッションの ID。セッションの外から呼んだときは null */
@@ -123,11 +174,19 @@ export interface HelpRequest {
 export function parseHelp(body: unknown): HelpRequest | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
-  const machine = text(b.machine)
-  const cwd = text(b.cwd)
-  const message = text(b.message)
+  const machine = text(b.machine, LIMITS.machine)
+  const cwd = cutText(b.cwd, LIMITS.cwd)
+  const message = cutText(b.message, LIMITS.message)
   if (!machine || !cwd || !message || cut(message) === '') return null
-  return { machine, cwd, message, workspace: text(b.workspace), session_id: text(b.session_id), url: text(b.url) }
+  return {
+    machine,
+    agent: agentId(b.agent),
+    cwd,
+    message,
+    workspace: cutText(b.workspace, LIMITS.workspace),
+    session_id: text(b.session_id, LIMITS.session_id),
+    url: httpsUrl(b.url),
+  }
 }
 
 export function helpNotification(h: HelpRequest, machineCount: number): Notification {
@@ -137,6 +196,7 @@ export function helpNotification(h: HelpRequest, machineCount: number): Notifica
     body: cut(h.message),
     url: h.url ?? '',
     session_id: h.session_id ?? `help:${h.machine}:${h.cwd}`,
+    ...(h.agent === null ? {} : { agent: h.agent }),
   }
 }
 

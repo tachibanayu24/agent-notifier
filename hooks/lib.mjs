@@ -1,42 +1,31 @@
-// フックの入力を、バックエンドへ送る出来事に直す部品。
+// どのエージェントにも共通の部品。エージェントごとに違うところは agents/ に置く。
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
-/** 許可や質問で、本人の入力を待っていることを表す通知の種類 */
-const WAITING = ['permission_prompt', 'elicitation_dialog']
 const TAIL_BYTES = 4_000_000
 
-/**
- * 通知の文面から読んだ、許可を待っているツールの名前。読めなければ空文字。
- * Notification フックの入力には、どのツールの許可かを示す項目が無い。
- */
-export function waitingTool(input) {
-  return /permission to use ([\w-]+)/.exec(input?.message ?? '')?.[1] ?? ''
-}
+/** この入力を起こしたサブエージェントの ID。セッションの本体なら空文字。サブエージェントのフックも、親と同じ session_id で届く */
+export const actorOf = (input) => (typeof input?.agent_id === 'string' ? input.agent_id : '')
 
 /**
- * フックの入力が表す出来事の名前。送らないものは null。
- * `waiting` は、確認待ちの目印の中身（許可を待っているツールの名前、分からなければ空文字）。
- * 確認待ちでなければ null。
+ * どのエージェントでも同じ名前で届くフックが表す出来事の名前。送らないものは null。
+ * `waiting` は確認待ちの目印（`{actor, tool}` の配列）で、確認待ちでなければ null。
  */
-export function eventFor(input, waiting) {
+export function commonEventFor(input, waiting) {
   switch (input?.hook_event_name) {
     case 'SessionStart':
       // 圧縮のあとの再開は手番の途中なので、新しいセッションとして扱わない
       return input.source === 'compact' ? null : 'start'
     case 'UserPromptSubmit':
       return 'prompt'
-    case 'Notification':
-      return WAITING.includes(input.notification_type) ? 'wait' : null
     case 'PostToolUse':
-      // 確認待ちのあとに、待っていたツールが動いたら、本人が答えたということ。
-      // 並列のツールやサブエージェントのツールが終わっただけのときは、まだ待っている
-      if (waiting === null) return null
-      return waiting === '' || waiting === input.tool_name ? 'resume' : null
+      return answered(waiting, input) ? 'resume' : null
     case 'Stop':
+    case 'Interrupt':
+      // 止められた手番では、Stop は届かない
       return 'stop'
     case 'SessionEnd':
       return 'end'
@@ -45,14 +34,112 @@ export function eventFor(input, waiting) {
   }
 }
 
-function isPrompt(entry) {
-  if (entry?.type !== 'user' || entry.isMeta || entry.isCompactSummary) return false
-  // バックグラウンドの作業の完了通知なども user として記録される。本人の入力だけを数える
-  if (entry.origin?.kind ? entry.origin.kind !== 'human' : entry.promptSource === 'system') return false
-  const content = entry.message?.content
-  if (typeof content === 'string') return true
-  return Array.isArray(content) && !content.some((block) => block?.type === 'tool_result')
+/**
+ * 本人が止めた手番か。本人は画面を見ているので、完了を通知しない。
+ * 止めたのが本人以外（別のセッション、エージェント自身）のときは、ふつうの手番の終わりとして扱う。
+ */
+export const stoppedByUser = (input) => input?.hook_event_name === 'Interrupt' && (input.source ?? 'user') === 'user'
+
+/** 手番の始まり（ミリ秒）から数えた秒数。60 秒に届いていない手番を、60 秒と数えないように切り捨てる。分からなければ null */
+export const secondsSince = (started, now) => (started === null ? null : Math.max(0, Math.floor((now - started) / 1000)))
+
+/** 長さを `limit` 文字までにする。絵文字の途中で切らない */
+export const clip = (text, limit) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
+
+/**
+ * 送り先の URL。共有シークレットを平文で流さないように、https か、このマシン自身（http）だけを通す。使えなければ null
+ */
+export function backendUrl(config) {
+  const url = (config?.CC_NOTIFIER_BACKEND_URL ?? '').replace(/\/+$/, '')
+  return /^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url) ? url : null
 }
+
+/**
+ * 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。無ければ -1。
+ * 待っていたツールが動いたら、本人が答えたということ。
+ * 並列のツールや、ほかのサブエージェントのツールが終わっただけのときは、まだ待っている。
+ * 目印に入っているのは分かったことだけで、誰が待っているか分からなければ `actor` が null、
+ * どのツールか分からなければ `tool` が空文字。分からないものは比べない。
+ */
+export function answeredIndex(waiting, input) {
+  const actor = actorOf(input)
+  return (waiting ?? []).findIndex((w) => (w.actor === null || w.actor === actor) && (w.tool === '' || w.tool === input?.tool_name))
+}
+
+export const answered = (waiting, input) => answeredIndex(waiting, input) >= 0
+
+/**
+ * 確認待ちの目印を読む。セッションごとのディレクトリに、待ち 1 件を 1 ファイルで置く
+ * （並んで動くフックが、互いの待ちを上書きしないように、作ると消すだけで表す）。無ければ null。
+ * 返す要素の `file` は、その待ちのファイル名。
+ */
+export function readWaiting(dir) {
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch (e) {
+    // 前のバージョンのフックは、1 つのファイルに書いていた。何を待っているか分からない確認待ちとして扱う
+    return e.code === 'ENOTDIR' ? [{ actor: null, tool: '', file: null }] : null
+  }
+  const waiting = []
+  for (const file of names.filter((name) => name.endsWith('.json')).sort()) {
+    let text
+    try {
+      text = readFileSync(join(dir, file), 'utf8')
+    } catch {
+      continue // ほかのフックが消した
+    }
+    try {
+      const { actor, tool } = JSON.parse(text)
+      waiting.push({ actor: typeof actor === 'string' ? actor : null, tool: typeof tool === 'string' ? tool : '', file })
+    } catch {
+      waiting.push({ actor: null, tool: '', file })
+    }
+  }
+  return waiting.length > 0 ? waiting : null
+}
+
+/** 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする */
+export function addWaiting(dir, { actor, tool }) {
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch {
+    // 前のバージョンのフックが書いたファイルが残っている
+    rmSync(dir, { force: true })
+    mkdirSync(dir, { recursive: true })
+  }
+  const path = join(dir, `${Date.now()}-${process.pid}.json`)
+  // 同時に動くほかのフックに、書きかけを読ませない
+  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool }))
+  renameSync(`${path}.tmp`, path)
+}
+
+/**
+ * この入力のツールが動いたことで答えが出た確認待ちを、1 件外して返す。外せるものが無ければ null。
+ * 並んで動くフックが同じ待ちを選んだときは、消せたほうだけがその待ちを取り、もう一方は次の候補を取る
+ * （同じところが同じツールで 2 件待っていて、2 件の答えが同時に出たときに、1 件が残らないように）。
+ */
+export function takeWaiting(dir, waiting, input) {
+  const rest = [...(waiting ?? [])]
+  for (let i = answeredIndex(rest, input); i >= 0; i = answeredIndex(rest, input)) {
+    const [entry] = rest.splice(i, 1)
+    try {
+      // 前のバージョンのフックが書いた目印は、ファイルが 1 つだけ
+      unlinkSync(entry.file === null ? dir : join(dir, entry.file))
+    } catch {
+      continue // ほかのフックが先に取った
+    }
+    try {
+      if (entry.file !== null) rmdirSync(dir)
+    } catch {
+      // ほかの待ちが残っている
+    }
+    return entry
+  }
+  return null
+}
+
+export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
 
 /** 会話記録の末尾。読めなければ null。 */
 export function readTail(path) {
@@ -72,27 +159,13 @@ export function readTail(path) {
   }
 }
 
-/** 本人が最後に入力した時刻（ミリ秒）。読めなければ null。 */
-export function turnStartedAt(transcriptPath) {
-  const text = readTail(transcriptPath)
-  if (text === null) return null
-  const lines = text.split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let entry
-    try {
-      entry = JSON.parse(lines[i])
-    } catch {
-      continue
-    }
-    if (!isPrompt(entry)) continue
-    const at = Date.parse(entry.timestamp)
-    return Number.isNaN(at) ? null : at
-  }
-  return null
-}
+// ---- 動いているセッションの一覧 ----
+//
+// セッションごとに `{sessionId, pid, procStart}` の JSON を 1 つ置いたディレクトリを読む。
+// Claude Code は自分で書く。一覧を残さないエージェントでは、フックが remember と forget で書く。
 
-/** Claude Code が書くセッションのファイル。`complete` は、どのファイルも読めたかどうか。 */
-function readSessions(sessionsDir) {
+/** セッションのファイル。`complete` は、どのファイルも読めたかどうか。 */
+export function readSessions(sessionsDir) {
   let files
   try {
     files = readdirSync(sessionsDir).filter((f) => f.endsWith('.json'))
@@ -104,18 +177,14 @@ function readSessions(sessionsDir) {
   for (const file of files) {
     try {
       const session = JSON.parse(readFileSync(join(sessionsDir, file), 'utf8'))
-      if (session && typeof session === 'object') sessions.push(session)
+      // 中身が足りないファイルは、書き換えの途中かもしれない。どのセッションが生きているかを決めない
+      if (typeof session?.sessionId === 'string') sessions.push(session)
       else complete = false
     } catch {
       complete = false
     }
   }
   return { sessions, complete }
-}
-
-/** このセッションのファイル。無ければ null。 */
-export function findSession(sessionId, sessionsDir) {
-  return readSessions(sessionsDir).sessions.find((s) => s.sessionId === sessionId) ?? null
 }
 
 /** 同じ番号を別のプロセスが使い回していないかを見るときの、開始時刻のずれの許容（ミリ秒） */
@@ -139,6 +208,62 @@ export function aliveSessionIds(sessionsDir, processStarts = runningProcessStart
     })
     .map((s) => s.sessionId)
 }
+
+/** 一覧を残さないエージェントのセッションを、フックが書き残す場所。 */
+export const trackedDir = (home, agentId) => join(home, '.cache/cc-notifier/sessions', agentId)
+
+/**
+ * 動いているセッションとして書き残す。`found` は、エージェントのプロセス（`{pid, procStart}`）。
+ * プロセスが分からなかったときも、分からないセッションがあることを書き残す。
+ */
+export function remember(dir, sessionId, found) {
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, `${sessionId}.json`)
+  // 同時に動くほかのフックに、書きかけを読ませない
+  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
+  renameSync(`${path}.${process.pid}`, path)
+}
+
+export function forget(dir, sessionId) {
+  rmSync(join(dir, `${sessionId}.json`), { force: true })
+}
+
+/** プロセスの分からないセッションを、出来事が届かなくなってから、動いているかもしれないものとして扱う長さ */
+const UNKNOWN_FOR_MS = 24 * 3600_000
+
+/**
+ * フックが書き残したセッションのうち、生きているものの ID。分からなければ null。落ちたセッションのファイルは捨てる。
+ * プロセスの分からないセッションがあるあいだは、どれが落ちたかを決められないので、分からないとする。
+ */
+export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
+  let names
+  try {
+    names = readdirSync(dir).filter((f) => f.endsWith('.json'))
+  } catch (e) {
+    // まだ 1 つも書いていなければ、動いているセッションは無い。読めないだけのときは、分からないとする
+    return e.code === 'ENOENT' ? [] : null
+  }
+  if (names.length === 0) return []
+  const { sessions, complete } = readSessions(dir)
+  if (!complete) return null
+  let unknown = false
+  for (const session of sessions) {
+    if (session.pid !== null) continue
+    const path = join(dir, `${session.sessionId}.json`)
+    try {
+      if (now - statSync(path).mtimeMs < UNKNOWN_FOR_MS) unknown = true
+      else rmSync(path, { force: true })
+    } catch {
+      // ほかのフックが消した
+    }
+  }
+  if (unknown) return null
+  const alive = aliveSessionIds(dir, processStarts)
+  if (alive) for (const name of names) if (!alive.includes(basename(name, '.json'))) rmSync(join(dir, name), { force: true })
+  return alive
+}
+
+// ---- プロセス ----
 
 /** `ps` に 1 回だけ聞いて、生きているプロセスの番号と開始時刻を返す。 */
 function runningProcessStarts(pids) {
@@ -173,6 +298,37 @@ function pidExists(pid) {
     return e.code === 'EPERM'
   }
 }
+
+function processInfo(pid) {
+  const out = execFileSync('/bin/ps', ['-o', 'ppid=,lstart=,comm=', '-p', String(pid)], {
+    encoding: 'utf8',
+    timeout: 2000,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: { TZ: 'UTC', LC_ALL: 'C' },
+  })
+  const found = /^\s*(\d+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)\s+(.+?)\s*$/.exec(out)
+  return found ? { ppid: Number(found[1]), procStart: found[2], command: basename(found[3]) } : null
+}
+
+/**
+ * 親をたどって最初に見つかる、`commands` のどれかの名前のプロセス。見つからなければ null。
+ * `ask` は、番号から `{ppid, procStart, command}` を返す。
+ */
+export function findAncestor(commands, { pid = process.ppid, ask = processInfo, depth = 6 } = {}) {
+  try {
+    for (let i = 0; i < depth && pid > 1; i++) {
+      const found = ask(pid)
+      if (!found) return null
+      if (commands.includes(found.command)) return { command: found.command, pid, procStart: found.procStart }
+      pid = found.ppid
+    }
+  } catch {
+    // 聞けなければ、分からないとする
+  }
+  return null
+}
+
+// ---- 送る内容 ----
 
 /** このセッションがいる cmux のワークスペースの名前。cmux の外や、聞けなかったときは null。 */
 export function workspaceTitle(env, run = execFileSync) {
@@ -209,38 +365,43 @@ export function loadConfig(path) {
 
 const machineName = (config) => config.CC_NOTIFIER_MACHINE || hostname().split('.')[0]
 
-/** 通知をタップしたときに開く URL。Remote Control につながっていなければ null。 */
-export const sessionUrl = (env) => (env.CLAUDE_CODE_BRIDGE_SESSION_ID ? `https://claude.ai/code/${env.CLAUDE_CODE_BRIDGE_SESSION_ID}` : null)
+/** 通知の本文にする文字列の長さの上限。バックエンドでも切るが、長い発言をそのまま送らない */
+const MESSAGE_LIMIT = 1000
 
-/** 本人を呼ぶときにバックエンドへ送る内容。 */
-export function buildHelp(message, { env, config, cwd, workspace }) {
+/**
+ * 本人を呼ぶときにバックエンドへ送る内容。
+ * `agent` は呼んだエージェント（agents/index.mjs の callingAgent）。エージェントの外から呼んだときは null。
+ */
+export function buildHelp(message, { agent, env, config, cwd, workspace }) {
   return {
     machine: machineName(config),
+    agent: agent?.id ?? null,
     cwd,
     workspace,
-    session_id: env.CLAUDE_CODE_SESSION_ID || env.CODEX_SESSION_ID || null,
-    url: sessionUrl(env),
-    message,
+    session_id: (agent && env[agent.sessionEnv]) || null,
+    url: agent?.url(env) ?? null,
+    message: clip(message, MESSAGE_LIMIT),
   }
 }
 
-/** 手番にかかった秒数。分からなければ null。 */
-export function turnSeconds(input, now) {
-  const started = turnStartedAt(input.transcript_path)
-  return started === null ? null : Math.max(0, Math.round((now - started) / 1000))
-}
-
-/** バックエンドへ送る内容。`seconds` は手番にかかった秒数で、手番の終わりにだけ使う。 */
-export function buildEvent(event, input, { env, config, session, workspace, alive, message, seconds, url }) {
+/**
+ * バックエンドへ送る内容。
+ * `at` は出来事が起きた時刻（ミリ秒）、`name` はセッションの名前、`message` は通知の本文、
+ * `seconds` は手番にかかった秒数で、手番の終わりにだけ使う。
+ * `alive` は、エージェントごとの、生きているセッションの ID。
+ */
+export function buildEvent(event, input, { agent, at, env, config, name, workspace, alive, message, seconds }) {
   return {
     machine: machineName(config),
+    agent: agent.id,
     session_id: input.session_id,
     event,
+    at,
     cwd: input.cwd || env.PWD || '/',
     workspace,
-    name: session?.name || null,
-    url,
-    message: (event === 'stop' ? input.last_assistant_message : message) || null,
+    name: name || null,
+    url: agent.url(env),
+    message: (typeof message === 'string' && clip(message, MESSAGE_LIMIT)) || null,
     turn_seconds: event === 'stop' ? seconds : null,
     alive,
   }

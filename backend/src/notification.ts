@@ -11,6 +11,8 @@ export interface Notification {
   url: string
   /** 通知をまとめる単位。同じ値、同じ kind の通知は上書きされる。セッションの通知ではセッションの ID */
   session_id: string
+  /** 通知のもとになったセッションのエージェント。セッションの通知でないとき、分からないときは項目ごと省く */
+  agent?: string
 }
 
 const UNITS: [number, string][] = [

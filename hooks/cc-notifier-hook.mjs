@@ -1,75 +1,22 @@
 #!/usr/bin/env node
 // Claude Code と Codex のフックから呼ばれ、セッションに起きたことを cc-notifier のバックエンドへ送る。
-//   cc-notifier-hook.mjs          Claude Code
-//   cc-notifier-hook.mjs codex    Codex
+//   cc-notifier-hook.mjs <エージェント>    claude（省いたときも）、codex。一覧は agents/index.mjs
 //
 // 設定は ~/.config/cc-notifier/env（CC_NOTIFIER_BACKEND_URL、CC_NOTIFIER_SHARED_SECRET、
 // 任意で CC_NOTIFIER_MACHINE）。無いマシンでは何もしない。
 // フックが失敗するとセッションの邪魔になるので、何が起きても黙って成功で終わる。
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import {
-  aliveCodexSessionIds, codexEventFor, codexTurnSeconds, codexWaitingTool, forget, isHeadless, permissionMessage, remember,
-} from './codex.mjs'
-import {
-  aliveSessionIds, buildEvent, eventFor, findSession, loadConfig, sessionUrl, turnSeconds, waitingTool, workspaceTitle,
-} from './lib.mjs'
+import { AGENTS, aliveSessionIds } from './agents/index.mjs'
+import { addWaiting, backendUrl, buildEvent, clearWaiting, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
+const where = { home, env: process.env }
 const CONFIG = process.env.CC_NOTIFIER_ENV || join(home, '.config/cc-notifier/env')
-const SESSIONS = join(home, '.claude/sessions')
-// 確認待ちのセッションの目印。中身は、許可を待っているツールの名前。
-// ツールが動くたびにバックエンドへ送らずに済ませるために手元に置く
+// 確認待ちのセッションの目印。セッションごとのディレクトリに、待っているサブエージェントとツールを 1 件 1 ファイルで置く
+// （lib.mjs の readWaiting）。ツールが動くたびにバックエンドへ送らずに済ませるために手元に置く
 const WAITING = join(home, '.cache/cc-notifier/waiting')
-// 動いている Codex のセッション。Codex は一覧を残さないので、このフックが書く
-const CODEX_SESSIONS = join(home, '.cache/cc-notifier/codex-sessions')
-
-// エージェントごとに違うところ。open は、送ってよいセッションならその情報を、送らないなら false を返す
-const AGENTS = {
-  claude: {
-    eventFor,
-    waitingTool,
-    turnSeconds,
-    message: (input) => input.message,
-    url: () => sessionUrl(process.env),
-    open(input) {
-      // `claude -p` のような、人が向き合っていないセッションは知らせない
-      const session = findSession(input.session_id, SESSIONS)
-      return session?.kind && session.kind !== 'interactive' ? false : session
-    },
-  },
-  codex: {
-    eventFor: codexEventFor,
-    waitingTool: codexWaitingTool,
-    turnSeconds: codexTurnSeconds,
-    message: permissionMessage,
-    // 開ける先が無い。Claude Code から起動されると環境変数を引き継ぐので、それも使わない
-    url: () => null,
-    open(input, event) {
-      if (isHeadless(input.transcript_path)) return false
-      if (event === 'end') forget(CODEX_SESSIONS, input.session_id)
-      else remember(CODEX_SESSIONS, input.session_id)
-      return null
-    },
-  },
-}
-
-/** このマシンで生きている、両方のエージェントのセッション。片方でも分からなければ null */
-function aliveIds() {
-  const claude = aliveSessionIds(SESSIONS)
-  const codex = aliveCodexSessionIds(CODEX_SESSIONS)
-  return claude && codex && [...claude, ...codex]
-}
-
-function readMarker(path) {
-  try {
-    return readFileSync(path, 'utf8')
-  } catch {
-    return null
-  }
-}
 
 async function readStdin() {
   const chunks = []
@@ -77,46 +24,82 @@ async function readStdin() {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+/** フックが始まってから終わるまでの長さの上限（ミリ秒）。エージェントは、登録された期限（10 秒）でフックを打ち切る */
+const BUDGET_MS = 9000
+
+/**
+ * バックエンドへ送る。届かなかったとき（つながらない、5xx）は、`timeouts` の数だけ試す。
+ * 確認待ちは、送れないと、本人が気づくまで次の出来事が起きない。
+ * `deadline` を過ぎる送信はしない（打ち切られると、黙って成功で終わることも、目印を戻すこともできない）
+ */
+async function post(url, secret, body, timeouts, deadline) {
+  let res = null
+  for (const limit of timeouts) {
+    const timeout = Math.min(limit, deadline - Date.now())
+    if (timeout < 500) break
+    try {
+      res = await fetch(`${url}/v1/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeout),
+      })
+      if (res.status < 500) return res
+    } catch {
+      res = null
+    }
+  }
+  return res
+}
+
 async function main() {
+  // 出来事の順は、送った順ではなく起きた順。送る前の処理（cmux に聞くなど）の長さが出来事ごとに違う
+  const at = Date.now()
   const agent = AGENTS[process.argv[2] ?? 'claude']
-  const input = await readStdin()
+  if (!agent) return
+  const raw = await readStdin()
+  const input = agent.normalize ? agent.normalize(raw) : raw
   if (typeof input?.session_id !== 'string' || !/^[\w-]+$/.test(input.session_id)) return
   const marker = join(WAITING, input.session_id)
-  const event = agent.eventFor(input, readMarker(marker))
+  const waiting = readWaiting(marker)
+  const event = agent.eventFor(input, waiting)
   if (!event) return
 
   const config = loadConfig(CONFIG)
-  if (!config?.CC_NOTIFIER_BACKEND_URL || !config.CC_NOTIFIER_SHARED_SECRET) return
+  const url = backendUrl(config)
+  if (!url || !config.CC_NOTIFIER_SHARED_SECRET) return
 
-  const session = agent.open(input, event)
+  const session = agent.open(input, event, where)
   if (session === false) return
 
+  let answered = null
   if (event === 'wait') {
-    mkdirSync(WAITING, { recursive: true })
-    writeFileSync(marker, agent.waitingTool(input))
-  } else if (event !== 'resume') {
-    rmSync(marker, { force: true })
+    addWaiting(marker, agent.waitingFor(input))
+  } else if (event === 'resume') {
+    answered = takeWaiting(marker, waiting, input)
+    // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
+    // 外してから読み直す（同時に答えが出たときに、どちらのフックも送らずに終わらないように）
+    if (!answered || readWaiting(marker)) return
+  } else {
+    clearWaiting(marker)
   }
 
+  // セッションの終わりと、エージェントがすぐ打ち切るフックは、間に合うように、cmux に聞かずに短い期限で送る
+  const hurried = event === 'end' || agent.hurried(input)
   const body = buildEvent(event, input, {
+    agent,
+    at,
     env: process.env,
     config,
-    session,
-    // セッションの終わりは、終了の処理に間に合うように、cmux に聞かずにすぐ送る
-    workspace: event === 'end' ? null : workspaceTitle(process.env),
-    alive: aliveIds(),
-    message: agent.message(input),
-    seconds: event === 'stop' ? agent.turnSeconds(input, Date.now()) : null,
-    url: agent.url(),
+    name: session.name,
+    workspace: hurried ? null : workspaceTitle(process.env),
+    alive: aliveSessionIds(where),
+    message: agent.messageFor(input, event),
+    seconds: event === 'stop' ? agent.turnSeconds(input, at) : null,
   })
-  const res = await fetch(`${config.CC_NOTIFIER_BACKEND_URL.replace(/\/+$/, '')}/v1/events`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.CC_NOTIFIER_SHARED_SECRET}` },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
-  })
-  // 再開は、届いてから目印を消す。届かなければ、次のツールの実行でもう一度送る
-  if (event === 'resume' && res.ok) rmSync(marker, { force: true })
+  const res = await post(url, config.CC_NOTIFIER_SHARED_SECRET, body, hurried ? [2000] : [4000, 3000], at + BUDGET_MS)
+  // 再開が届かなかったら、目印を戻す。次のツールの実行でもう一度送る
+  if (answered && !res?.ok) addWaiting(marker, answered)
 }
 
 main().catch(() => {}).finally(() => process.exit(0))

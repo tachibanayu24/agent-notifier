@@ -6,10 +6,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.tachibanayu24.ccnotifier.MainActivity
 import com.tachibanayu24.ccnotifier.R
+import com.tachibanayu24.ccnotifier.data.agentMark
 
 object Notifier {
     /** 音なし、種類ごとのバイブレーション。すでにあるチャンネルは、名前と説明だけが更新される */
@@ -32,6 +34,7 @@ object Notifier {
         for (action in actions) {
             when (action) {
                 is NotificationAction.Cancel -> {
+                    if (isNewerThan(nm, action.key, action.notAfter)) continue
                     nm.cancel(action.key.tag, action.key.id)
                     canceled += action.key
                 }
@@ -45,6 +48,16 @@ object Notifier {
         for (kind in emptyGroups(active)) summaryKey(kind).let { nm.cancel(it.tag, it.id) }
     }
 
+    /** 出ている通知が、`at` より後の出来事で出たものか。出ていない、時刻が分からないときは false */
+    private fun isNewerThan(nm: NotificationManagerCompat, key: NotificationKey, at: Long?): Boolean {
+        if (at == null) return false
+        val shown = nm.activeNotifications.firstOrNull { it.tag == key.tag && it.id == key.id } ?: return false
+        val shownAt = shown.notification.extras.getLong(EXTRA_AT, 0L)
+        return shownAt > at
+    }
+
+    private const val EXTRA_AT = "com.tachibanayu24.ccnotifier.at"
+
     private fun show(
         context: Context,
         nm: NotificationManagerCompat,
@@ -52,8 +65,12 @@ object Notifier {
         key: NotificationKey,
     ) {
         val kind = event.kind
+        // どのエージェントの通知かを、アイコンと、アプリ名の横の文字で見分けられるようにする
+        val agent = agentMark(event.agent)
         val notification = NotificationCompat.Builder(context, kind.channelId)
-            .setSmallIcon(R.drawable.ic_clawd)
+            .setSmallIcon(agent?.icon ?: R.drawable.ic_clawd)
+            .setSubText(agent?.label)
+            .addExtras(Bundle().apply { event.at?.let { putLong(EXTRA_AT, it) } })
             .setContentTitle(event.title)
             .setContentText(event.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(event.body))

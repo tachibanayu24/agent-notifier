@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp, stateAfter, type HelpRequest, type HookEvent } from '../src/events.ts'
+import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp, stateAfter, type HelpRequest, type HookEvent, clip } from '../src/events.ts'
 
 const base: HookEvent = {
   machine: 'MacBook',
+  agent: 'claude',
   session_id: 's1',
   event: 'stop',
   cwd: '/somewhere/factory',
@@ -12,6 +13,7 @@ const base: HookEvent = {
   url: 'https://claude.ai/code/session_01X',
   message: '3 本ともマージしました。',
   turn_seconds: 600,
+  at: null,
   alive: null,
 }
 
@@ -31,6 +33,7 @@ test('長くかかった手番の終わりは、最後の発言を付けて知�
     body: '3 本ともマージしました。',
     url: 'https://claude.ai/code/session_01X',
     session_id: 's1',
+    agent: 'claude',
   })
 })
 
@@ -90,22 +93,67 @@ test('形の合わない入力は受け付けない', () => {
 })
 
 test('省かれた項目は null にそろえる', () => {
-  assert.deepEqual(parseEvent({ machine: 'm', session_id: 's', event: 'prompt', cwd: '/x', alive: ['s', 3] }), {
+  assert.deepEqual(parseEvent({ machine: 'm', session_id: 's', event: 'prompt', cwd: '/x' }), {
     machine: 'm',
+    agent: null,
     session_id: 's',
     event: 'prompt',
+    at: null,
     cwd: '/x',
     workspace: null,
     name: null,
     url: null,
     message: null,
     turn_seconds: null,
-    alive: ['s'],
+    alive: null,
   })
+})
+
+test('生きているセッションの一覧は、エージェントごとに受け取る', () => {
+  const raw = { machine: 'm', session_id: 's', event: 'prompt', cwd: '/x' }
+  assert.deepEqual(parseEvent({ ...raw, alive: { claude: ['a'], codex: [] } })?.alive, { claude: ['a'], codex: [] })
+  // 形のおかしい一覧は、分かる分だけを使うと動いているセッションを消すので、丸ごと捨てる
+  assert.deepEqual(parseEvent({ ...raw, alive: { claude: ['a', 3], codex: ['b'] } })?.alive, { codex: ['b'] })
+  assert.equal(parseEvent({ ...raw, alive: { claude: [null] } })?.alive, null)
+  assert.equal(parseEvent({ ...raw, alive: { 'Bad Agent': ['a'] } })?.alive, null)
+  assert.equal(parseEvent({ ...raw, alive: ['a'] })?.alive, null)
+})
+
+test('出来事の時刻を受け取る', () => {
+  const raw = { machine: 'm', session_id: 's', event: 'prompt', cwd: '/x' }
+  assert.equal(parseEvent({ ...raw, at: 1797140000000.4 })?.at, 1797140000000)
+  assert.equal(parseEvent({ ...raw, at: 'now' })?.at, null)
+  assert.equal(parseEvent({ ...raw, at: -1 })?.at, null)
+})
+
+test('長すぎる項目は、切るか、受け取らない', () => {
+  const raw = { machine: 'm', session_id: 's', event: 'stop', cwd: '/x' }
+  assert.equal(parseEvent({ ...raw, workspace: 'あ'.repeat(1400) })?.workspace?.length, 120)
+  assert.equal(parseEvent({ ...raw, session_id: 's'.repeat(201) }), null)
+  assert.equal(parseEvent({ ...raw, machine: 'm'.repeat(81) }), null)
+})
+
+test('開かせる URL は https だけを通す', () => {
+  const raw = { machine: 'm', session_id: 's', event: 'stop', cwd: '/x' }
+  assert.equal(parseEvent({ ...raw, url: 'https://claude.ai/code/session_01X' })?.url, 'https://claude.ai/code/session_01X')
+  for (const url of ['http://example.test/', 'intent://x#Intent;end', 'javascript:alert(1)', 'https://a b']) {
+    assert.equal(parseEvent({ ...raw, url })?.url, null, url)
+  }
+  assert.equal(parseHelp({ machine: 'm', cwd: '/x', message: '理由', url: 'file:///etc/passwd' })?.url, null)
+})
+
+test('失敗で止まった手番は、短くても、対応が要るものとして知らせる', () => {
+  assert.equal(stateAfter('fail'), 'idle')
+  const got = notificationFor({ ...base, event: 'fail', message: 'API Error: 529', turn_seconds: 3 }, 1)
+  assert.equal(got?.kind, 'wait')
+  assert.equal(got?.title, '⚠️ [FAIL] Factory kitting')
+  assert.equal(got?.body, 'API Error: 529')
+  assert.equal(notificationFor({ ...base, event: 'fail', message: null }, 1)?.body, 'FAIL')
 })
 
 const help: HelpRequest = {
   machine: 'mini',
+  agent: null,
   cwd: '/somewhere/factory',
   workspace: 'Factory kitting',
   session_id: 's1',
@@ -140,10 +188,32 @@ test('本人を呼ぶ通知の本文は、長ければ切る', () => {
 
 test('呼ぶ内容は、マシン、場所、理由がそろっているものだけ受け取る', () => {
   assert.deepEqual(parseHelp({ machine: 'mini', cwd: '/x', message: '理由' }), {
-    machine: 'mini', cwd: '/x', message: '理由', workspace: null, session_id: null, url: null,
+    machine: 'mini', agent: null, cwd: '/x', message: '理由', workspace: null, session_id: null, url: null,
   })
   assert.equal(parseHelp({ machine: 'mini', cwd: '/x' }), null)
   assert.equal(parseHelp({ machine: 'mini', cwd: '/x', message: '  \n ' }), null)
   assert.equal(parseHelp({ cwd: '/x', message: '理由' }), null)
   assert.equal(parseHelp(null), null)
+})
+
+test('エージェントの名前は形だけを見て受け取り、通知に付ける', () => {
+  const raw = { machine: 'm', session_id: 's1', event: 'stop', cwd: '/x' }
+  assert.equal(parseEvent({ ...raw, agent: 'codex' })?.agent, 'codex')
+  assert.equal(parseEvent({ ...raw, agent: 'some-new-agent' })?.agent, 'some-new-agent')
+  assert.equal(parseEvent(raw)?.agent, null)
+  assert.equal(parseEvent({ ...raw, agent: 'Bad Name!' })?.agent, null)
+  assert.equal(notificationFor({ ...base, agent: 'codex' }, 1)?.agent, 'codex')
+  assert.equal('agent' in notificationFor({ ...base, agent: null }, 1)!, false)
+})
+
+test('呼び出しにも、呼んだエージェントを付ける', () => {
+  const help = parseHelp({ machine: 'm', cwd: '/x', message: '理由', agent: 'codex' })!
+  assert.equal(help.agent, 'codex')
+  assert.equal(helpNotification(help, 1).agent, 'codex')
+  assert.equal('agent' in helpNotification(parseHelp({ machine: 'm', cwd: '/x', message: '理由' })!, 1), false)
+})
+
+test('長い文字列を、絵文字の途中で切らない', () => {
+  assert.equal(clip('a😀', 2), 'a')
+  assert.equal(clip('a😀', 3), 'a😀')
 })

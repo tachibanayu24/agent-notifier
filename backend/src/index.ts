@@ -1,29 +1,17 @@
 import { Hono } from 'hono'
 import { bearerAuth } from './auth'
-import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp, stateAfter, type State } from './events'
+import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp } from './events'
 import { FcmInvalidTokenError, sendFcm, type FcmEnv, type FcmPriority } from './fcm'
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat'
+import { messagesFor } from './messages'
 import type { Notification } from './notification'
-import { parseUsage, usageAlerts, type Alerted } from './usage'
+import { applyEvent, sweep, type SessionRow } from './sessions'
+import { parseUsage, usageAlerts, withoutUnsent, type Alerted } from './usage'
 
 type Bindings = FcmEnv & { DB: D1Database; SHARED_SECRET: string }
 
-interface SessionRow {
-  session_id: string
-  machine: string
-  workspace: string | null
-  name: string | null
-  cwd: string
-  url: string | null
-  state: State
-  since: number
-}
-
 /** 出来事が届かなくなったセッションを消すまでの時間。落ちたマシンの行を残さないため */
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000
-/** 生きていると分かったセッションの行を、延命のために書き直す間隔。出来事のたびに書くと D1 の書き込みが増える */
-const KEEP_ALIVE_EVERY_MS = 24 * 3600 * 1000
-
 const app = new Hono<{ Bindings: Bindings }>()
 
 app.get('/health', (c) => c.json({ ok: true, ts: Date.now() }))
@@ -31,8 +19,10 @@ app.get('/health', (c) => c.json({ ok: true, ts: Date.now() }))
 app.use('/v1/*', bearerAuth)
 
 app.post('/v1/devices/register', async (c) => {
-  const body = await c.req.json<{ device_id?: string; fcm_token?: string; name?: string }>().catch(() => null)
-  if (!body?.device_id || !body.fcm_token) {
+  const raw = await c.req.json<Record<string, unknown>>().catch(() => null)
+  const short = (value: unknown, max: number) => (typeof value === 'string' && value.length > 0 && value.length <= max ? value : null)
+  const body = { device_id: short(raw?.device_id, 200), fcm_token: short(raw?.fcm_token, 4096), name: short(raw?.name, 200) }
+  if (!body.device_id || !body.fcm_token) {
     return c.json({ error: 'device_id and fcm_token required' }, 400)
   }
   // アプリを入れ直すと device_id が変わるので、同じトークンの古い行を消す
@@ -42,7 +32,7 @@ app.post('/v1/devices/register', async (c) => {
       `INSERT INTO devices (id, fcm_token, name, registered_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET fcm_token = excluded.fcm_token, name = excluded.name,
                                      registered_at = excluded.registered_at`,
-    ).bind(body.device_id, body.fcm_token, body.name ?? null, Date.now()),
+    ).bind(body.device_id, body.fcm_token, body.name, Date.now()),
   ])
   return c.json({ ok: true })
 })
@@ -57,7 +47,7 @@ async function push(env: Bindings, data: Record<string, string>, priority: FcmPr
   for (const r of results) {
     if (r.status === 'fulfilled') sent++
     else if (r.reason instanceof FcmInvalidTokenError) invalid.push(r.reason.token)
-    else console.error('FCM send failed', r.reason instanceof Error ? r.reason.message : r.reason)
+    else console.error(r.reason instanceof Error ? r.reason.message : 'FCM send failed')
   }
   if (invalid.length > 0) {
     await env.DB.prepare(`DELETE FROM devices WHERE fcm_token IN (${invalid.map(() => '?').join(',')})`)
@@ -76,71 +66,18 @@ app.post('/v1/events', async (c) => {
   if (!event) return c.json({ error: 'invalid event' }, 400)
   const db = c.env.DB
   const now = Date.now()
-
-  const current = await db
-    .prepare('SELECT state, workspace, name, url FROM sessions WHERE session_id = ?')
-    .bind(event.session_id)
-    .first<Pick<SessionRow, 'state' | 'workspace' | 'name' | 'url'>>()
-  const state = stateAfter(event.event)
-
-  const writes: D1PreparedStatement[] = []
-  if (state === null) {
-    writes.push(db.prepare('DELETE FROM sessions WHERE session_id = ?').bind(event.session_id))
-  } else {
-    writes.push(
-      db
-        .prepare(
-          `INSERT INTO sessions (session_id, machine, workspace, name, cwd, url, state, since, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
-           ON CONFLICT(session_id) DO UPDATE SET
-             machine = excluded.machine, workspace = excluded.workspace, name = excluded.name,
-             cwd = excluded.cwd, url = excluded.url, updated_at = excluded.updated_at,
-             since = CASE WHEN sessions.state = excluded.state THEN sessions.since ELSE excluded.since END,
-             state = excluded.state`,
-        )
-        .bind(event.session_id, event.machine, event.workspace, event.name, event.cwd, event.url, state, now),
-    )
-  }
-  if (event.alive) {
-    // そのマシンでもう動いていないセッション（落ちて、終了の出来事を送れなかったもの）を消す
-    const alive = state === null ? event.alive.filter((id) => id !== event.session_id) : [...event.alive, event.session_id]
-    writes.push(
-      db
-        .prepare(`DELETE FROM sessions WHERE machine = ? AND session_id NOT IN (${alive.map(() => '?').join(',') || "''"})`)
-        .bind(event.machine, ...alive),
-    )
-  }
-  const removeAt = event.alive ? writes.length - 1 : -1
-  if (event.alive && event.alive.length > 0) {
-    // 出来事は無いが生きているセッションが、古い行として消されないようにする
-    writes.push(
-      db
-        .prepare(
-          `UPDATE sessions SET updated_at = ? WHERE machine = ? AND updated_at < ?
-           AND session_id IN (${event.alive.map(() => '?').join(',')})`,
-        )
-        .bind(now, event.machine, now - KEEP_ALIVE_EVERY_MS, ...event.alive),
-    )
-  }
-  const results = await db.batch(writes)
-  const removedOthers = removeAt >= 0 && (results[removeAt]?.meta.changes ?? 0) > 0
+  const result = await applyEvent(db, event, now)
+  const { state, applied } = result
 
   const machines = await db.prepare('SELECT COUNT(DISTINCT machine) AS n FROM sessions').first<{ n: number }>()
-  const notification = notificationFor(event, machines?.n ?? 1)
-  const changed =
-    removedOthers ||
-    state !== (current?.state ?? null) ||
-    (state !== null &&
-      (event.workspace !== (current?.workspace ?? null) || event.name !== (current?.name ?? null) || event.url !== (current?.url ?? null)))
-
+  const notification = applied ? notificationFor(event, machines?.n ?? 1) : null
+  // 先頭が、通知か、ウィジェットを更新させる知らせ。残りは、一覧から消えたセッションの続き
   let pushed = 0
-  if (notification) {
-    pushed = await notify(c.env, notification)
-  } else if (changed) {
-    // 通知は出さず、ウィジェットを更新させる。寝ている端末を起こすほどではないので通常の優先度
-    pushed = await push(c.env, { type: 'sync', session_id: event.session_id, state: state ?? 'ended' }, 'normal')
+  for (const [i, message] of messagesFor(event, result, notification, now).entries()) {
+    const sent = await push(c.env, message.data, message.priority)
+    if (i === 0) pushed = sent
   }
-  return c.json({ ok: true, state, notified: notification !== null, pushed })
+  return c.json({ ok: true, state, applied, notified: notification !== null, pushed })
 })
 
 app.post('/v1/help', async (c) => {
@@ -160,12 +97,10 @@ app.get('/v1/sessions', async (c) => {
   const db = c.env.DB
   const now = Date.now()
   const rows = await db
-    .prepare('SELECT session_id, machine, workspace, name, cwd, url, state, since FROM sessions WHERE updated_at >= ?')
+    .prepare('SELECT session_id, machine, agent, workspace, name, cwd, url, state, since FROM sessions WHERE updated_at >= ?')
     .bind(now - STALE_AFTER_MS)
     .all<SessionRow>()
-  c.executionCtx.waitUntil(
-    db.prepare('DELETE FROM sessions WHERE updated_at < ?').bind(now - STALE_AFTER_MS).run().catch(() => {}),
-  )
+  c.executionCtx.waitUntil(sweep(db, now, STALE_AFTER_MS).catch(() => {}))
   return c.json({ now, sessions: orderSessions(rows.results ?? []) })
 })
 
@@ -173,22 +108,30 @@ app.post('/v1/usage', async (c) => {
   const accounts = parseUsage(await c.req.json().catch(() => null))
   if (!accounts) return c.json({ error: 'invalid usage' }, 400)
   const json = JSON.stringify(accounts)
-  // 内容が変わっていなければ書かない。D1 の書き込みを増やさないため
   const current = await c.env.DB.prepare('SELECT accounts, alerted FROM usage WHERE id = 1').first<{
     accounts: string
     alerted: string
   }>()
-  if (current?.accounts === json) return c.json({ ok: true, changed: false, notified: 0 })
   const now = Date.now()
-  const { alerts, alerted } = usageAlerts(current ? (JSON.parse(current.alerted) as Alerted) : {}, accounts, now)
-  await c.env.DB.prepare(
-    `INSERT INTO usage (id, accounts, alerted, updated_at) VALUES (1, ?1, ?2, ?3)
-     ON CONFLICT(id) DO UPDATE SET accounts = excluded.accounts, alerted = excluded.alerted, updated_at = excluded.updated_at`,
-  )
-    .bind(json, JSON.stringify(alerted), now)
-    .run()
-  for (const alert of alerts) await notify(c.env, alert)
-  return c.json({ ok: true, changed: true, notified: alerts.length })
+  const before = current ? (JSON.parse(current.alerted) as Alerted) : {}
+  const { alerts, alerted } = usageAlerts(before, accounts, now)
+  // 内容が変わっていなければ書かない。D1 の書き込みを増やさないため。
+  // 前に 1 台にも送れなかった通知があるときは、同じ内容でも、もう一度送る
+  if (current?.accounts === json && alerts.length === 0) return c.json({ ok: true, changed: false, notified: 0 })
+  // 先に通知する。1 台にも送れなかった通知は、通知済みにしない
+  const unsent: Notification[] = []
+  for (const alert of alerts) if ((await notify(c.env, alert)) === 0) unsent.push(alert)
+  const next = JSON.stringify(withoutUnsent(before, alerted, unsent))
+  if (current?.accounts !== json || current.alerted !== next) {
+    await c.env.DB.prepare(
+      `INSERT INTO usage (id, accounts, alerted, updated_at) VALUES (1, ?1, ?2, ?3)
+       ON CONFLICT(id) DO UPDATE SET accounts = excluded.accounts, alerted = excluded.alerted,
+         updated_at = CASE WHEN usage.accounts = excluded.accounts THEN usage.updated_at ELSE excluded.updated_at END`,
+    )
+      .bind(json, next, now)
+      .run()
+  }
+  return c.json({ ok: true, changed: current?.accounts !== json, notified: alerts.length - unsent.length })
 })
 
 app.get('/v1/usage', async (c) => {
@@ -231,9 +174,17 @@ async function alertSilentMachines(env: Bindings): Promise<void> {
   const now = Date.now()
   const rows = await env.DB.prepare('SELECT machine, seen_at, alerted_at FROM heartbeats').all<MachineRow>()
   for (const row of overdue(rows.results ?? [], now)) {
-    // 通知してから印を付ける。印だけが付いて通知が出ないと、1 日のあいだ気づけない
-    await notify(env, downNotification(row, now))
-    await env.DB.prepare('UPDATE heartbeats SET alerted_at = ? WHERE machine = ?').bind(now, row.machine).run()
+    // 先に印を付ける。見てから通知するまでのあいだにハートビートが届いていたら、印は付かず、通知もしない
+    const marked = await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1 WHERE machine = ?2 AND seen_at = ?3')
+      .bind(now, row.machine, row.seen_at)
+      .run()
+    if (marked.meta.changes === 0) continue
+    const sent = await notify(env, downNotification(row, now)).catch(() => 0)
+    if (sent > 0) continue
+    // 1 台にも送れなかったら印を戻して、次の見回りでもう一度通知する。印だけが残ると、1 日のあいだ気づけない
+    await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1 WHERE machine = ?2 AND alerted_at = ?3')
+      .bind(row.alerted_at, row.machine, now)
+      .run()
   }
 }
 

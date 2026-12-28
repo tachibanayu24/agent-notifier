@@ -100,6 +100,8 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
   const alerts: Notification[] = []
   for (const account of accounts) {
     for (const w of account.windows) {
+      // リセットの時刻を過ぎた数字は、取り直せずに残っている前の枠のもの。新しい枠の通知には使わない
+      if (w.resets_at !== null && w.resets_at <= now) continue
       const key = windowKey(account.name, w)
       const before = alerted[key]
       const done = before && !renewed(before, w) ? before.level : 0
@@ -120,4 +122,18 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
     }
   }
   return { alerts, alerted: next }
+}
+
+/**
+ * 端末へ送れなかった通知を、通知済みの記録から外す。次に数字が届いたときに、もう一度通知するため。
+ * `before` は通知する前の記録、`after` は usageAlerts が返した記録。
+ */
+export function withoutUnsent(before: Alerted, after: Alerted, unsent: Notification[]): Alerted {
+  const next = { ...after }
+  for (const alert of unsent) {
+    const key = alert.session_id.slice('usage:'.length)
+    if (before[key]) next[key] = before[key]
+    else delete next[key]
+  }
+  return next
 }

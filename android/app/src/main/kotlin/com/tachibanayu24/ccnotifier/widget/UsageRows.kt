@@ -18,7 +18,19 @@ data class UsageAccountRow(
     val title: String,
     val plan: String?,
     val windows: List<UsageWindowRow>,
+    /** 数字をそのまま信じてはいけないときの一言。集めたマシンが言ってきた事情か、数字の古さ */
+    val caution: String? = null,
 )
+
+/** 数字がこれより古ければ、古さを出す。集めるマシンが止まっていても、最新の数字に見えないようにする */
+const val USAGE_STALE_AFTER_MS = 30 * 60_000L
+
+/** 契約の数字に添える一言。事情があればそれを、無ければ、古いときだけ古さを出す */
+fun usageCaution(notice: String?, updatedAt: Long?, now: Long): String? {
+    notice?.takeIf { it.isNotBlank() }?.let { return it }
+    val age = now - (updatedAt ?: return null)
+    return if (age >= USAGE_STALE_AFTER_MS) "${formatElapsed(age)} ago" else null
+}
 
 /** 使った割合の段階。ゲージの色を決める */
 enum class UsageLevel { Normal, High, Critical }
@@ -97,6 +109,7 @@ fun buildUsageRows(res: UsageResponse): List<UsageAccountRow> = res.accounts.map
     UsageAccountRow(
         title = account.name.uppercase(),
         plan = account.plan?.takeIf { it.isNotBlank() },
+        caution = usageCaution(account.notice, account.updatedAt, res.now),
         windows = account.windows.map { w ->
             UsageWindowRow(
                 label = listOfNotNull(w.label, w.scope?.takeIf { it.isNotBlank() }).joinToString(" "),

@@ -80,6 +80,10 @@ private fun AccountBlock(account: UsageAccountRow, cells: Int) {
                 Spacer(GlanceModifier.width(6.dp))
                 Text(text = it, maxLines = 1, style = mono(Purple, 10))
             }
+            account.caution?.let {
+                Spacer(GlanceModifier.width(6.dp))
+                Text(text = "⚠ $it", maxLines = 1, style = mono(WaitingColor, 9))
+            }
         }
         // Glance の入れ物は子を 10 個までしか持てないので、枠は別の Column にまとめる
         Column(modifier = GlanceModifier.fillMaxWidth()) {

@@ -21,6 +21,8 @@ data class SessionsResponse(
 data class Session(
     @SerialName("session_id") val sessionId: String,
     val machine: String,
+    /** セッションを動かしているエージェント（`claude`、`codex` など）。古いフックが送ったものは null */
+    val agent: String? = null,
     val workspace: String? = null,
     val name: String? = null,
     val cwd: String,
@@ -48,6 +50,9 @@ internal object SessionStateSerializer : KSerializer<SessionState> {
     override fun serialize(encoder: Encoder, value: SessionState) = encoder.encodeString(value.wire)
     override fun deserialize(decoder: Decoder): SessionState = SessionState.fromWire(decoder.decodeString())
 }
+
+/** 開いてよい URL。https だけを通す。通知や一覧から、ほかのアプリの画面や端末の中のファイルを開かせない */
+fun httpsUrl(url: String?): String? = url?.takeIf { it.startsWith("https://") && it.none(Char::isWhitespace) }
 
 object SessionsJson {
     val codec = Json { ignoreUnknownKeys = true }

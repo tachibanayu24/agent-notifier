@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tachibanayu24.ccnotifier.R
 import com.tachibanayu24.ccnotifier.data.SessionState
+import com.tachibanayu24.ccnotifier.data.agentMark
 import com.tachibanayu24.ccnotifier.widget.Blue
 import com.tachibanayu24.ccnotifier.widget.Frame
 import com.tachibanayu24.ccnotifier.widget.IdleColor
@@ -201,6 +202,10 @@ private fun SessionRow(row: WidgetRow) {
         Spacer(Modifier.width(10.dp))
         Text(text = stateLabel(row.state), style = mono(color, 12, bold = true))
         Spacer(Modifier.width(10.dp))
+        agentMark(row.agent)?.let {
+            Icon(painterResource(it.icon), contentDescription = it.label, tint = it.tint, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+        }
         Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
             Text(
                 text = row.title,
@@ -231,6 +236,7 @@ private fun AccountBlock(account: UsageAccountRow) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text = account.title, style = mono(Ink, 14, bold = true))
             account.plan?.let { Text(text = it, style = mono(Purple, 12)) }
+            account.caution?.let { Text(text = "⚠ $it", maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono(WaitingColor, 11)) }
         }
         account.windows.forEach { WindowBlock(it) }
     }

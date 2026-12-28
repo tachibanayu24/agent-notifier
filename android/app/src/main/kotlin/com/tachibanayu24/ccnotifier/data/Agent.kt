@@ -1,0 +1,28 @@
+package com.tachibanayu24.ccnotifier.data
+
+import androidx.annotation.DrawableRes
+import androidx.compose.ui.graphics.Color
+import com.tachibanayu24.ccnotifier.R
+
+/**
+ * アプリがロゴを持っているエージェント。`id` は、フックの agents/ にある `id` と同じ。
+ * エージェントを足すときは、ここに 1 行と、ロゴの drawable を足す。
+ */
+enum class Agent(val id: String, val label: String, @DrawableRes val icon: Int, val tint: Color) {
+    Claude("claude", "Claude Code", R.drawable.ic_clawd, Color(0xFFD77757)),
+    Codex("codex", "Codex", R.drawable.ic_codex, Color(0xFFC0CAF5)),
+}
+
+/** 一覧と通知に出す、エージェントの印 */
+data class AgentMark(val label: String, @DrawableRes val icon: Int, val tint: Color)
+
+/**
+ * エージェントの名前（`id`）から、出す印を決める。
+ * アプリがまだ知らないエージェントは、名前をそのまま出し、端末のプロンプトの印にする。
+ * エージェントが分からないセッション（古いフックが送ったもの）は null。
+ */
+fun agentMark(id: String?): AgentMark? {
+    if (id.isNullOrBlank()) return null
+    val known = Agent.entries.firstOrNull { it.id == id }
+    return known?.let { AgentMark(it.label, it.icon, it.tint) } ?: AgentMark(id, R.drawable.ic_agent, Color(0xFF737AA2))
+}

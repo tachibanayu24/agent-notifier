@@ -44,8 +44,10 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.tachibanayu24.ccnotifier.MainActivity
 import com.tachibanayu24.ccnotifier.R
+import com.tachibanayu24.ccnotifier.data.AgentMark
 import com.tachibanayu24.ccnotifier.data.SessionState
 import com.tachibanayu24.ccnotifier.data.SessionsJson
+import com.tachibanayu24.ccnotifier.data.agentMark
 
 /**
  * ホーム画面のウィジェット。[WidgetSyncWorker] が保存した [WidgetState] を描くだけで、
@@ -140,6 +142,8 @@ private fun SessionRow(row: WidgetRow) {
             Spacer(GlanceModifier.width(9.dp))
             Text(text = stateLabel(row.state), maxLines = 1, style = mono(color, 10, bold = true))
             Spacer(GlanceModifier.width(8.dp))
+            // Glance の入れ物は子を 10 個までしか持てないので、印と余白を 1 つにまとめる
+            agentMark(row.agent)?.let { AgentIcon(it) }
             Column(modifier = GlanceModifier.defaultWeight()) {
                 Text(
                     text = row.title,
@@ -153,5 +157,19 @@ private fun SessionRow(row: WidgetRow) {
             Spacer(GlanceModifier.width(12.dp))
         }
         Rule()
+    }
+}
+
+/** エージェントのロゴ。右に、題とのあいだの余白を含む */
+@Composable
+private fun AgentIcon(mark: AgentMark) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Image(
+            provider = ImageProvider(mark.icon),
+            contentDescription = mark.label,
+            colorFilter = ColorFilter.tint(ColorProvider(mark.tint)),
+            modifier = GlanceModifier.size(14.dp),
+        )
+        Spacer(GlanceModifier.width(7.dp))
     }
 }

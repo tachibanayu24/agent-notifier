@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { claude } from '../agents/claude.mjs'
+import { codex } from '../agents/codex.mjs'
+import { callingAgent } from '../agents/index.mjs'
 import { buildHelp } from '../lib.mjs'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notify.mjs')
@@ -48,8 +51,9 @@ function run(args, extraEnv = {}, cli = CLI) {
 
 test('呼ぶ内容に、マシン、場所、セッション、開く先を入れる', () => {
   const env = { CLAUDE_CODE_SESSION_ID: 's1', CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X' }
-  assert.deepEqual(buildHelp('理由', { env, config: { CC_NOTIFIER_MACHINE: 'mini' }, cwd: '/x/factory', workspace: 'Factory' }), {
+  assert.deepEqual(buildHelp('理由', { agent: claude, env, config: { CC_NOTIFIER_MACHINE: 'mini' }, cwd: '/x/factory', workspace: 'Factory' }), {
     machine: 'mini',
+    agent: 'claude',
     cwd: '/x/factory',
     workspace: 'Factory',
     session_id: 's1',
@@ -59,9 +63,27 @@ test('呼ぶ内容に、マシン、場所、セッション、開く先を入�
 })
 
 test('セッションの外から呼んだときは、セッションと開く先を付けない', () => {
-  const got = buildHelp('理由', { env: {}, config: { CC_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
+  const got = buildHelp('理由', { agent: null, env: {}, config: { CC_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
+  assert.equal(got.agent, null)
   assert.equal(got.session_id, null)
   assert.equal(got.url, null)
+})
+
+test('呼んだエージェントを、セッションの ID の環境変数で見分ける', () => {
+  const never = () => { throw new Error('プロセスをたどらない') }
+  assert.equal(callingAgent({}, never), null)
+  assert.equal(callingAgent({ CLAUDE_CODE_SESSION_ID: 'c1' }, never), claude)
+  assert.equal(callingAgent({ CODEX_SESSION_ID: 'x1' }, never), codex)
+})
+
+test('エージェントが別のエージェントを起動していたら、親のプロセスの近いほうを選ぶ', () => {
+  const env = { CLAUDE_CODE_SESSION_ID: 'c1', CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X', CODEX_SESSION_ID: 'x1' }
+  assert.equal(callingAgent(env, () => ({ command: 'codex' })), codex)
+  assert.equal(callingAgent(env, () => ({ command: 'claude' })), claude)
+  assert.equal(callingAgent(env, () => null), claude)
+  // Claude Code から起動された Codex が呼んだときに、Claude Code のセッションを開かせない
+  const got = buildHelp('理由', { agent: codex, env, config: { CC_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
+  assert.deepEqual([got.agent, got.session_id, got.url], ['codex', 'x1', null])
 })
 
 test('理由を付けて呼ぶと、バックエンドへ送り、届いた台数を答える', async (t) => {
@@ -69,12 +91,12 @@ test('理由を付けて呼ぶと、バックエンドへ送り、届いた台�
   configure(url)
   const got = await run(['help', '本番の', 'DB に書く許可が要ります'], { CLAUDE_CODE_SESSION_ID: 's1' })
   assert.equal(got.code, 0, got.stderr)
-  assert.match(got.stdout, /本人に通知しました（1 台）/)
+  assert.match(got.stdout, /通知を送りました（1 台）/)
   assert.deepEqual(received, [
     {
       path: '/v1/help',
       auth: 'Bearer s3cret',
-      body: { machine: 'mini', cwd: home, workspace: null, session_id: 's1', url: null, message: '本番の DB に書く許可が要ります' },
+      body: { machine: 'mini', agent: 'claude', cwd: home, workspace: null, session_id: 's1', url: null, message: '本番の DB に書く許可が要ります' },
     },
   ])
 })
@@ -117,12 +139,12 @@ test('届かなかったときは、送っていないと言って失敗する',
   assert.match(got.stderr, /401/)
 })
 
-test('受け取る端末が無いときは失敗する', async (t) => {
+test('1 台にも送れなかったときは失敗する', async (t) => {
   const { url } = await backend(t, { pushed: 0 })
   configure(url)
   const got = await run(['help', '理由'])
   assert.equal(got.code, 1)
-  assert.match(got.stderr, /端末がありません/)
+  assert.match(got.stderr, /1 台にも送れませんでした/)
 })
 
 test('共有シークレットを出力しない', async (t) => {

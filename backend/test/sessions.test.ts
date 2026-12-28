@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import type { HookEvent } from '../src/events.ts'
+import { applyEvent, sweep, type Database, type Statement } from '../src/sessions.ts'
+
+/** D1 と同じ形で使える、メモリ上の SQLite。マイグレーションを順に当てる */
+function database(): Database & { rows(): { session_id: string; state: string; agent: string | null; workspace: string | null }[] } {
+  const sqlite = new DatabaseSync(':memory:')
+  const dir = new URL('../migrations/', import.meta.url)
+  for (const file of readdirSync(dir).sort()) sqlite.exec(readFileSync(new URL(file, dir), 'utf8'))
+  const statement = (sql: string, values: unknown[] = []): Statement & { all(): unknown[] } => ({
+    bind: (...next) => statement(sql, next),
+    all: () => sqlite.prepare(sql).all(...(values as never[])),
+  })
+  return {
+    prepare: (sql) => statement(sql),
+    batch: async (statements) => statements.map((s) => ({ results: (s as ReturnType<typeof statement>).all() })),
+    rows: () => sqlite.prepare('SELECT session_id, state, agent, workspace FROM sessions ORDER BY session_id').all().map((r) => ({ ...r })) as never,
+  }
+}
+
+const event = (session_id: string, name: HookEvent['event'], at: number, extra: Partial<HookEvent> = {}): HookEvent => ({
+  machine: 'MacBook', agent: 'claude', session_id, event: name, at, cwd: '/x', workspace: 'W', name: null, url: null,
+  message: null, turn_seconds: null, alive: null, ...extra,
+})
+const states = (db: ReturnType<typeof database>) => Object.fromEntries(db.rows().map((r) => [r.session_id, r.state]))
+
+test('出来事で、セッションの行を作り、状態を変え、終わったら消す', async () => {
+  const db = database()
+  assert.deepEqual(await applyEvent(db, event('a', 'start', 1), 100), { state: 'idle', applied: true, changed: true, ended: [] })
+  assert.equal((await applyEvent(db, event('a', 'prompt', 2), 100)).state, 'working')
+  assert.equal((await applyEvent(db, event('a', 'wait', 3), 100)).state, 'waiting')
+  assert.equal((await applyEvent(db, event('a', 'resume', 4), 100)).state, 'working')
+  assert.deepEqual(db.rows(), [{ session_id: 'a', state: 'working', agent: 'claude', workspace: 'W' }])
+  assert.deepEqual(await applyEvent(db, event('a', 'end', 5), 100), { state: null, applied: true, changed: true, ended: ['a'] })
+  assert.deepEqual(db.rows(), [])
+})
+
+test('同じ内容の出来事は、変わっていないと答える', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 1), 100)
+  assert.equal((await applyEvent(db, event('a', 'prompt', 2), 100)).changed, false)
+  assert.equal((await applyEvent(db, event('a', 'prompt', 3, { workspace: 'W2' }), 100)).changed, true)
+  assert.equal((await applyEvent(db, event('a', 'prompt', 4, { cwd: '/y' }), 100)).changed, true)
+})
+
+test('遅れて届いた古い出来事は反映しない', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 10), 100)
+  // 確認待ち（cmux に聞いていて遅れた）より先に、承認のあとの再開が届いた
+  assert.equal((await applyEvent(db, event('a', 'resume', 30), 100)).applied, true)
+  assert.deepEqual(await applyEvent(db, event('a', 'wait', 20), 100), { state: null, applied: false, changed: false, ended: [] })
+  assert.deepEqual(states(db), { a: 'working' })
+})
+
+test('終わったセッションを、遅れて届いた再開で作り直さない', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'wait', 10), 100)
+  await applyEvent(db, event('a', 'end', 30), 100)
+  assert.equal((await applyEvent(db, event('a', 'resume', 20), 100)).applied, false)
+  assert.equal((await applyEvent(db, event('a', 'resume', 40), 100)).applied, false)
+  assert.deepEqual(db.rows(), [])
+})
+
+test('終わったセッションを、終わりより前に起きた出来事で作り直さない', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 10), 100)
+  await applyEvent(db, event('a', 'end', 30), 100)
+  for (const name of ['wait', 'stop', 'prompt', 'start'] as const) {
+    assert.equal((await applyEvent(db, event('a', name, 20), 100)).applied, false, name)
+  }
+  assert.deepEqual(db.rows(), [])
+  // 同じ ID で再開したセッション（終わりより後の出来事）は、作り直す
+  assert.equal((await applyEvent(db, event('a', 'start', 40), 100)).applied, true)
+  assert.deepEqual(states(db), { a: 'idle' })
+})
+
+test('生きているセッションの一覧で消したセッションを、それより前に起きた出来事で作り直さない', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 1), 100)
+  assert.deepEqual((await applyEvent(db, event('b', 'prompt', 6, { alive: { claude: ['b'] } }), 100)).ended, ['a'])
+  assert.equal((await applyEvent(db, event('a', 'wait', 4), 100)).applied, false)
+  assert.deepEqual(states(db), { b: 'working' })
+  // 一覧のほうが間違っていて、そのあとに出来事が届いたら、作り直す
+  assert.equal((await applyEvent(db, event('a', 'wait', 7), 100)).applied, true)
+})
+
+test('行の無いセッションに再開が先に届いたら、その前の確認待ちを反映しない', async () => {
+  // 開始と入力を送れなかったセッションで、確認待ち（cmux に聞いていて遅れた）より先に再開が届いた
+  const db = database()
+  assert.equal((await applyEvent(db, event('a', 'resume', 9), 100)).applied, false)
+  assert.equal((await applyEvent(db, event('a', 'wait', 8), 100)).applied, false)
+  assert.deepEqual(db.rows(), [])
+  assert.equal((await applyEvent(db, event('a', 'wait', 10), 100)).applied, true)
+})
+
+test('送り直された同じ出来事は、反映しない', async () => {
+  // フックは、応答を受け取れなかった出来事を送り直す。確認待ちの通知を 2 回出さない
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 1), 100)
+  assert.equal((await applyEvent(db, event('a', 'wait', 2), 100)).applied, true)
+  assert.deepEqual(await applyEvent(db, event('a', 'wait', 2), 100), { state: null, applied: false, changed: false, ended: [] })
+  assert.deepEqual(states(db), { a: 'waiting' })
+  // 終わりの送り直しも同じ
+  assert.equal((await applyEvent(db, event('a', 'end', 3), 100)).applied, true)
+  assert.equal((await applyEvent(db, event('a', 'end', 3), 100)).applied, false)
+})
+
+test('終わったセッションの記録は、1 日たったら消す', async () => {
+  const db = database()
+  const DAY = 24 * 3600 * 1000
+  await applyEvent(db, event('a', 'end', 30), 100)
+  await sweep(db, 30 + DAY - 1, 7 * DAY)
+  assert.equal((await applyEvent(db, event('a', 'wait', 20), 100)).applied, false)
+  await sweep(db, 30 + DAY + 1, 7 * DAY)
+  assert.equal((await applyEvent(db, event('a', 'wait', 20), 100)).applied, true)
+})
+
+test('古い終了の出来事では、行を消さない', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 30), 100)
+  assert.deepEqual((await applyEvent(db, event('a', 'end', 20), 100)).ended, [])
+  assert.deepEqual(states(db), { a: 'working' })
+})
+
+test('生きているセッションの一覧に無い行を、一覧のあるエージェントについてだけ消す', async () => {
+  const db = database()
+  await applyEvent(db, event('claude-dead', 'prompt', 1), 100)
+  await applyEvent(db, event('claude-live', 'prompt', 2), 100)
+  await applyEvent(db, event('codex-dead', 'wait', 3, { agent: 'codex' }), 100)
+  await applyEvent(db, event('other-machine', 'prompt', 4, { machine: 'mini' }), 100)
+  // Claude Code の一覧しか分からない（Codex の一覧は読めなかった）
+  const first = await applyEvent(db, event('claude-new', 'start', 10, { alive: { claude: ['claude-live', 'claude-new'] } }), 100)
+  assert.deepEqual(first.ended, ['claude-dead'])
+  assert.deepEqual(Object.keys(states(db)), ['claude-live', 'claude-new', 'codex-dead', 'other-machine'])
+  // Codex だけのマシンでも、Codex の落ちたセッションを消せる
+  const second = await applyEvent(db, event('codex-new', 'start', 11, { agent: 'codex', alive: { codex: ['codex-new'] } }), 100)
+  assert.deepEqual(second.ended, ['codex-dead'])
+  assert.deepEqual(Object.keys(states(db)), ['claude-live', 'claude-new', 'codex-new', 'other-machine'])
+})
+
+test('一覧を取ったあとに出来事が届いたセッションは、一覧に無くても消さない', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 10), 100)
+  // b が始まる前に取った一覧が、b の開始より遅れて届いた
+  await applyEvent(db, event('b', 'start', 30), 100)
+  const late = await applyEvent(db, event('a', 'stop', 20, { alive: { claude: ['a'] } }), 100)
+  assert.deepEqual(late.ended, [])
+  assert.deepEqual(states(db), { a: 'idle', b: 'idle' })
+})
+
+test('終了の出来事に付いた一覧に、終わるセッション自身が入っていても消える', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 10), 100)
+  assert.deepEqual((await applyEvent(db, event('a', 'end', 20, { alive: { claude: ['a'] } }), 100)).ended, ['a'])
+})
+
+test('エージェントを送らない古いフックが作った行は、どの一覧にも無ければ消す', async () => {
+  const db = database()
+  await applyEvent(db, event('old-dead', 'prompt', 1, { agent: null }), 100)
+  await applyEvent(db, event('old-live', 'prompt', 2, { agent: null }), 100)
+  const got = await applyEvent(db, event('new', 'start', 10, { alive: { claude: ['new', 'old-live'], codex: [] } }), 100)
+  assert.deepEqual(got.ended, ['old-dead'])
+})
+
+test('生きているセッションが多くても、1 回で反映できる', async () => {
+  const db = database()
+  const alive = Array.from({ length: 500 }, (_, i) => `s${i}`)
+  assert.equal((await applyEvent(db, event('s0', 'start', 10, { alive: { claude: alive } }), 100)).applied, true)
+})
+
+test('急いで送った出来事にワークスペースの名前が無くても、前の名前を残す', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 10), 100)
+  const got = await applyEvent(db, event('a', 'stop', 20, { workspace: null }), 100)
+  assert.equal(got.changed, true)
+  assert.deepEqual(db.rows(), [{ session_id: 'a', state: 'idle', agent: 'claude', workspace: 'W' }])
+})
+
+test('時刻を送らない出来事は、届いた時刻で反映する', async () => {
+  const db = database()
+  assert.equal((await applyEvent(db, event('a', 'prompt', 0, { at: null }), 100)).applied, true)
+  assert.equal((await applyEvent(db, event('a', 'stop', 0, { at: null }), 200)).applied, true)
+  assert.deepEqual(states(db), { a: 'idle' })
+})

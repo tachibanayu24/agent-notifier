@@ -2,6 +2,7 @@ package com.tachibanayu24.ccnotifier.widget
 
 import com.tachibanayu24.ccnotifier.data.SessionState
 import com.tachibanayu24.ccnotifier.data.SessionsResponse
+import com.tachibanayu24.ccnotifier.data.httpsUrl
 import kotlinx.serialization.Serializable
 
 /** ウィジェットに保存する内容。同期した時点で文言まで決めておく */
@@ -23,6 +24,8 @@ data class WidgetRow(
     val machine: String?,
     val elapsed: String,
     val url: String?,
+    /** エージェントの名前。印は `agentMark` で決める */
+    val agent: String? = null,
 ) {
     /** 2 行目の文言。マシン名とセッション名をつなぐ。どちらも無ければ null */
     val subtitle: String?
@@ -49,11 +52,12 @@ fun buildWidgetRows(res: SessionsResponse): List<WidgetRow> {
         WidgetRow(
             sessionId = s.sessionId,
             state = s.state,
+            agent = s.agent?.takeIf { it.isNotBlank() },
             title = s.workspace?.takeIf { it.isNotBlank() } ?: lastDirName(s.cwd),
             name = s.name?.takeIf { it.isNotBlank() },
             machine = s.machine.takeIf { showMachine },
             elapsed = formatElapsed(res.now - s.since),
-            url = s.url?.takeIf { it.isNotBlank() },
+            url = httpsUrl(s.url),
         )
     }
 }

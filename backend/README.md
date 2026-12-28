@@ -11,7 +11,7 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 | GET | `/health` | 生きているかの確認（認証なし） |
 | POST | `/v1/devices/register` | Android が FCM のトークンを登録する。`{device_id, fcm_token, name}` |
 | POST | `/v1/events` | フックが出来事を送る |
-| POST | `/v1/help` | LLM が本人を呼ぶ。`{machine, cwd, message}`、省けるものは `workspace`、`session_id`、`url` |
+| POST | `/v1/help` | LLM が本人を呼ぶ。`{machine, cwd, message}`、省けるものは `agent`、`workspace`、`session_id`、`url` |
 | GET | `/v1/sessions` | ウィジェットがセッションの一覧を取る |
 | POST | `/v1/usage` | 利用枠を集めるマシンが、契約ごとの利用枠を送る |
 | GET | `/v1/usage` | ウィジェットと、ほかのマシンが利用枠を取る |
@@ -23,19 +23,28 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 ```json
 {
   "machine": "MacBook",
+  "agent": "claude",
   "session_id": "…",
   "event": "stop",
+  "at": 1797140000000,
   "cwd": "/path/to/project",
   "workspace": "ワークスペース名",
   "name": "セッション名",
   "url": "https://claude.ai/code/session_…",
   "message": "最後の発言",
   "turn_seconds": 600,
-  "alive": ["そのマシンで生きているセッションの ID"]
+  "alive": {"claude": ["そのマシンで生きている Claude Code のセッションの ID"], "codex": []}
 }
 ```
 
-`event` は `start`、`prompt`、`wait`、`resume`、`stop`、`end`。`workspace` 以降は省ける。
+`event` は `start`、`prompt`、`wait`、`resume`、`stop`、`fail`、`end`。`agent`、`at` と、`workspace` 以降は省ける。
+
+- `at` は、出来事がフックの側で起きた時刻（ミリ秒）。同じセッションの出来事は、届いた順ではなくこの順に反映し、古いものは捨てる（応答の `applied` が false になる）。省くと、届いた時刻を使う。行の無いセッション（終わった、一覧から消した、まだ行ができていない）に届いた出来事の時刻は `absent_sessions` に 1 日残し、それより前の出来事で行を作らない
+- `alive` は、エージェントごとの、そのマシンで生きているセッションの ID。入っているエージェントの行のうち、一覧に無く、`at` より前の出来事しか届いていない行を消す。一覧が分からないエージェントは入れない
+- `url` は `https://` で始まるものだけを受け取る
+- 長さの上限は、`machine` が 80、`session_id` が 200（超えると受け取らない）、`workspace` と `name` が 120、`cwd` が 1000、`url` が 500 文字
+
+`agent` は、セッションを動かしているエージェントの名前（`claude`、`codex`）。バックエンドは一覧を持たず、英小文字、数字、ハイフンの 32 文字までならそのまま保存して返す。
 
 `GET /v1/sessions` の応答。確認待ち、実行中、待機の順に並ぶ。
 
@@ -43,7 +52,7 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 {
   "now": 1797140000000,
   "sessions": [
-    {"session_id": "…", "machine": "MacBook", "workspace": "…", "name": "…", "cwd": "…",
+    {"session_id": "…", "machine": "MacBook", "agent": "claude", "workspace": "…", "name": "…", "cwd": "…",
      "state": "working", "since": 1797139000000, "url": "https://claude.ai/code/session_…"}
   ]
 }
@@ -70,14 +79,16 @@ FCM で送るのは data メッセージだけ。
 
 | `type` | 中身 | 優先度 |
 |---|---|---|
-| `notify` | `kind`、`title`、`body`、`url`、`session_id` | high |
-| `sync` | `session_id`、`state`（`working`、`waiting`、`idle`、`ended`） | normal |
+| `notify` | `kind`、`title`、`body`、`url`、`session_id`、セッションの通知では `agent`、`at`、`ended` | high |
+| `sync` | `session_id`、`state`（`working`、`waiting`、`idle`、`ended`、`unchanged`）、`at`、`ended` | normal |
+
+`at` は、もとになった出来事が起きた時刻。FCM は届く順を保証しないので、端末は、これより後の出来事で出した確認待ちの通知を消さない。`ended` は、その出来事で一覧から消えたセッションの ID（カンマ区切り）で、端末はそれらの確認待ちの通知を消す。FCM の data は 4096 バイトまでなので、1 通に収まらない分は別の `sync` に分けて送る。`state` が `unchanged` の `sync` は、`ended` だけを伝える。
 
 `notify` の `kind` は、済んだもの（`done`）、対応が要るもの（`wait`）、LLM が本人を呼んだもの（`help`）。端末は `kind` ごとに目立たせ方を変える。`session_id` は通知をまとめる単位で、同じ値、同じ `kind` の通知は上書きされ、`done` が届くと同じ値の `wait` が消える（`help` は消えない）。
 
 | 通知 | `kind` | `session_id` |
 |---|---|---|
-| `✋ [WAIT]`、`[DONE]` | `wait`、`done` | セッションの ID |
+| `✋ [WAIT]`、`⚠️ [FAIL]`、`[DONE]` | `wait`、`wait`、`done` | セッションの ID |
 | `🆘 [HELP]` | `help` | セッションの ID。セッションの外から呼んだときは `help:<マシン名>:<ディレクトリ>` |
 | `[DOWN]`、`[UP]` | `wait`、`done` | `machine:<マシン名>` |
 | `[90%]`、`[100%]` | `wait` | `usage:<契約>:<枠>` |
@@ -99,6 +110,6 @@ npm run deploy
 ## 確かめる
 
 ```sh
-npm test           # 判断の部分（src/events.ts、src/usage.ts、src/heartbeat.ts）のテスト
+npm test           # 判断の部分（src/events.ts、src/usage.ts、src/heartbeat.ts）と、D1 に反映する部分（src/sessions.ts。メモリ上の SQLite で動かす）のテスト
 npm run typecheck
 ```

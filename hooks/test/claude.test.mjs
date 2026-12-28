@@ -1,0 +1,511 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { beforeEach, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
+import { aliveSessionIds, backendUrl, buildEvent, clip, loadConfig, readWaiting, workspaceTitle } from '../lib.mjs'
+
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notifier-hook.mjs')
+const NOW = 1_800_000_000_000
+const iso = (secondsAgo) => new Date(NOW - secondsAgo * 1000).toISOString()
+
+let tmp
+beforeEach(() => {
+  tmp = mkdtempSync(join(tmpdir(), 'cc-notifier-'))
+})
+
+const prompt = (secondsAgo, extra = {}) => ({
+  type: 'user', timestamp: iso(secondsAgo), message: { content: 'やって' }, origin: { kind: 'human' }, ...extra,
+})
+const toolResult = (secondsAgo) => ({
+  type: 'user',
+  timestamp: iso(secondsAgo),
+  message: { content: [{ type: 'tool_result', content: 'ok' }] },
+})
+function transcript(...entries) {
+  const path = join(tmp, 't.jsonl')
+  writeFileSync(path, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+  return path
+}
+
+test('フックの種類ごとに、送る出来事が決まる', () => {
+  assert.equal(eventFor({ hook_event_name: 'SessionStart', source: 'startup' }, null), 'start')
+  assert.equal(eventFor({ hook_event_name: 'UserPromptSubmit' }, null), 'prompt')
+  assert.equal(eventFor({ hook_event_name: 'Stop' }, null), 'stop')
+  assert.equal(eventFor({ hook_event_name: 'SessionEnd' }, null), 'end')
+  assert.equal(eventFor({ hook_event_name: 'PreToolUse' }, null), null)
+  assert.equal(eventFor(null, null), null)
+})
+
+test('圧縮のあとの再開は、セッションの開始として扱わない', () => {
+  assert.equal(eventFor({ hook_event_name: 'SessionStart', source: 'compact' }, null), null)
+})
+
+test('許可と質問の待ちだけを確認待ちとして送り、入力が無いだけの通知は送らない', () => {
+  const of = (notification_type) => eventFor({ hook_event_name: 'Notification', notification_type }, null)
+  assert.equal(of('permission_prompt'), 'wait')
+  assert.equal(of('elicitation_dialog'), 'wait')
+  assert.equal(of('elicitation_url_dialog'), 'wait')
+  assert.equal(of('idle_prompt'), null)
+})
+
+const waiting = (tool = '', actor = null) => [{ actor, tool }]
+
+test('ツールの実行は、確認待ちのあとだけ再開として送る', () => {
+  assert.equal(eventFor({ hook_event_name: 'PostToolUse', tool_name: 'Bash' }, waiting()), 'resume')
+  assert.equal(eventFor({ hook_event_name: 'PostToolUse', tool_name: 'Bash' }, null), null)
+})
+
+test('承認したツールが失敗で終わったときも、再開として送る', () => {
+  assert.equal(eventFor({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash' }, waiting('Bash')), 'resume')
+  assert.equal(eventFor({ hook_event_name: 'PostToolUseFailure', tool_name: 'Read' }, waiting('Bash')), null)
+  assert.equal(eventFor({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash' }, null), null)
+})
+
+test('待っているのが誰か分かるときは、ほかのサブエージェントのツールでは再開としない', () => {
+  const post = (agent_id) => ({ hook_event_name: 'PostToolUse', tool_name: 'Bash', ...(agent_id ? { agent_id } : {}) })
+  // 本体が待っているあいだに、サブエージェントの同じ名前のツールが終わった
+  assert.equal(eventFor(post('sub1'), waiting('Bash', '')), null)
+  assert.equal(eventFor(post(), waiting('Bash', '')), 'resume')
+  assert.equal(eventFor(post('sub1'), waiting('Bash', 'sub1')), 'resume')
+  assert.equal(eventFor(post('sub2'), waiting('Bash', 'sub1')), null)
+  // 誰が待っているか分からないときは、ツールの名前だけで見る
+  assert.equal(eventFor(post('sub1'), waiting('Bash', null)), 'resume')
+})
+
+test('本人が止めた手番は、終わりとして送り、長くても通知させない', () => {
+  assert.equal(eventFor({ hook_event_name: 'Interrupt', source: 'user', reason: 'stop' }, null), 'stop')
+  const transcript_path = transcript(prompt(900))
+  assert.equal(turnSeconds({ hook_event_name: 'Interrupt', transcript_path }, NOW), 0)
+  assert.equal(turnSeconds({ hook_event_name: 'Stop', transcript_path }, NOW), 900)
+})
+
+test('API のエラーで終わった手番は、失敗として送り、画面に出たエラーを本文にする', () => {
+  const input = { hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: 'API Error: Rate limit reached' }
+  assert.equal(eventFor(input, null), 'fail')
+  assert.equal(messageFor(input, 'fail'), 'API Error: Rate limit reached')
+  assert.equal(messageFor({ error: 'server_error', error_details: '529 Overloaded' }, 'fail'), '529 Overloaded')
+  assert.equal(messageFor({ error: 'server_error' }, 'fail'), 'server_error')
+})
+
+test('本文は、確認待ちでは通知の文面、手番の終わりでは最後の発言', () => {
+  const input = { message: '許可が要ります', last_assistant_message: '終わりました' }
+  assert.equal(messageFor(input, 'wait'), '許可が要ります')
+  assert.equal(messageFor(input, 'stop'), '終わりました')
+})
+
+test('許可を待っているツールが分かるときは、そのツールが動いたときだけ再開とする', () => {
+  // 並列のツールやサブエージェントのツールが終わっただけでは、本人が答えたことにならない
+  assert.equal(eventFor({ hook_event_name: 'PostToolUse', tool_name: 'Read' }, waiting('Bash')), null)
+  assert.equal(eventFor({ hook_event_name: 'PostToolUse', tool_name: 'Bash' }, waiting('Bash')), 'resume')
+})
+
+test('通知の文面から、許可を待っているツールの名前を読む', () => {
+  assert.deepEqual(waitingFor({ message: 'Claude needs your permission to use Bash' }), { actor: null, tool: 'Bash' })
+  assert.equal(waitingFor({ message: 'Claude needs your permission to use mcp__x__y.' }).tool, 'mcp__x__y')
+  assert.equal(waitingFor({ message: 'Claude is waiting for your input' }).tool, '')
+  assert.deepEqual(waitingFor({ agent_id: 'sub1' }), { actor: 'sub1', tool: '' })
+})
+
+test('手番の始まりは、本人の最後の入力の時刻', () => {
+  assert.equal(turnStartedAt(transcript(prompt(900), prompt(600), toolResult(5))), NOW - 600_000)
+})
+
+test('バックグラウンドの作業の完了など、本人のものでない入力は、手番の始まりにしない', () => {
+  const notice = prompt(10, { origin: { kind: 'task-notification' }, promptSource: 'system' })
+  assert.equal(turnStartedAt(transcript(prompt(1200), toolResult(30), notice)), NOW - 1_200_000)
+})
+
+test('入力の出どころが記録されていなくても、文字で届いた入力は本人のものとして扱う', () => {
+  assert.equal(turnStartedAt(transcript(prompt(600, { origin: undefined }))), NOW - 600_000)
+})
+
+test('圧縮の要約と、内部の入力は、手番の始まりにしない', () => {
+  const path = transcript(prompt(600), prompt(30, { isCompactSummary: true }), prompt(10, { isMeta: true }))
+  assert.equal(turnStartedAt(path), NOW - 600_000)
+})
+
+test('読めない記録からは、手番の始まりが分からない', () => {
+  assert.equal(turnStartedAt('/nonexistent'), null)
+  assert.equal(turnStartedAt(transcript(toolResult(5))), null)
+})
+
+function sessionsDir(...sessions) {
+  const dir = join(tmp, 'sessions')
+  mkdirSync(dir, { recursive: true })
+  sessions.forEach((s, i) => writeFileSync(join(dir, `${i}.json`), JSON.stringify(s)))
+  writeFileSync(join(dir, 'broken.json'), 'not json')
+  return dir
+}
+
+test('セッションのファイルから、名前と種類が取れる', () => {
+  const dir = sessionsDir({ sessionId: 'a', name: '通知の実装', kind: 'interactive' }, { sessionId: 'b', name: '別' })
+  assert.equal(findSession('a', dir).name, '通知の実装')
+  assert.equal(findSession('zzz', dir), null)
+  assert.equal(findSession('a', '/nonexistent'), null)
+})
+
+function cleanSessionsDir(...sessions) {
+  const dir = join(tmp, 'clean-sessions')
+  mkdirSync(dir, { recursive: true })
+  sessions.forEach((s, i) => writeFileSync(join(dir, `${i}.json`), JSON.stringify(s)))
+  return dir
+}
+
+test('生きているプロセスのセッションだけを数える', () => {
+  const dir = cleanSessionsDir({ sessionId: 'a', pid: 1 }, { sessionId: 'b', pid: 2 })
+  assert.deepEqual(aliveSessionIds(dir, () => new Map([[1, null]])), ['a'])
+})
+
+test('同じ番号を別のプロセスが使い回していたら、生きているとは数えない', () => {
+  const dir = cleanSessionsDir(
+    { sessionId: 'a', pid: 1, procStart: 'Sun Dec 13 03:36:34 2026' },
+    { sessionId: 'b', pid: 2, procStart: 'Sun Dec 13 03:36:34 2026' },
+  )
+  const starts = () => new Map([[1, Date.parse('2026-12-13T03:36:35Z')], [2, Date.parse('2026-12-13T09:00:00Z')]])
+  assert.deepEqual(aliveSessionIds(dir, starts), ['a'])
+})
+
+test('読めないファイルがあるときは、生きているセッションが分からないとする', () => {
+  // 書き換えの途中を読んだだけかもしれない。分かった分だけを送ると、動いているセッションが消される
+  assert.equal(aliveSessionIds(sessionsDir({ sessionId: 'a', pid: 1 }), () => new Map([[1, null]])), null)
+  assert.equal(aliveSessionIds('/nonexistent', () => new Map()), null)
+  // 中身の足りないファイルも、書き換えの途中かもしれない
+  assert.equal(aliveSessionIds(cleanSessionsDir({ sessionId: 'a', pid: 1 }, { pid: 2 }), () => new Map([[1, null]])), null)
+})
+
+test('cmux のワークスペースの名前を題に使う', () => {
+  const run = () => JSON.stringify({ workspaces: [{ id: 'A', title: 'Private' }, { id: 'B', title: 'Factory kitting' }] })
+  assert.equal(workspaceTitle({ CMUX_WORKSPACE_ID: 'B' }, run), 'Factory kitting')
+  assert.equal(workspaceTitle({ CMUX_WORKSPACE_ID: 'Z' }, run), null)
+  assert.equal(workspaceTitle({}, run), null)
+  assert.equal(workspaceTitle({ CMUX_WORKSPACE_ID: 'B' }, () => { throw new Error('no cmux') }), null)
+})
+
+test('設定は KEY=値 の行から読み、引用符を外す', () => {
+  const path = join(tmp, 'env')
+  writeFileSync(path, '# comment\nCC_NOTIFIER_BACKEND_URL="https://example.test"\nCC_NOTIFIER_SHARED_SECRET=abc\n')
+  assert.deepEqual(loadConfig(path), { CC_NOTIFIER_BACKEND_URL: 'https://example.test', CC_NOTIFIER_SHARED_SECRET: 'abc' })
+  assert.equal(loadConfig('/nonexistent'), null)
+})
+
+test('手番の終わりには、かかった秒数、最後の発言、開く先を付ける', () => {
+  const input = {
+    session_id: 's1', cwd: '/x/factory', transcript_path: transcript(prompt(600)), last_assistant_message: '終わりました',
+  }
+  const env = { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X' }
+  const got = buildEvent('stop', input, {
+    agent: claude,
+    at: NOW,
+    env,
+    config: { CC_NOTIFIER_MACHINE: 'MacBook' },
+    seconds: turnSeconds(input, NOW),
+    message: messageFor(input, 'stop'),
+    name: '通知の実装',
+    workspace: 'Factory kitting',
+    alive: { claude: ['s1'] },
+  })
+  assert.deepEqual(got, {
+    machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'stop', at: NOW, cwd: '/x/factory', workspace: 'Factory kitting',
+    name: '通知の実装', url: 'https://claude.ai/code/session_01X', message: '終わりました', turn_seconds: 600, alive: { claude: ['s1'] },
+  })
+})
+
+test('Remote Control につながっていなければ、開く先を付けない', () => {
+  const got = buildEvent('wait', { session_id: 's1', cwd: '/x' }, {
+    agent: claude, at: NOW, env: {}, config: { CC_NOTIFIER_MACHINE: 'm' }, name: null, workspace: null, alive: {},
+    message: '許可が要ります', seconds: null,
+  })
+  assert.equal(got.url, null)
+  assert.equal(got.name, null)
+  assert.equal(got.message, '許可が要ります')
+  assert.equal(got.turn_seconds, null)
+})
+
+// ---- 実際にフックを動かす ----
+
+function receiver() {
+  const received = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      received.push({ path: req.url, auth: req.headers.authorization, body: JSON.parse(body) })
+      res.end('{}')
+    })
+  })
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, received, port: server.address().port })))
+}
+
+function runHook(input, home, extraEnv = {}, args = []) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [HOOK, ...args], { env: { HOME: home, PATH: '/usr/bin:/bin', ...extraEnv } })
+    let stdout = ''
+    child.stdout.on('data', (chunk) => (stdout += chunk))
+    child.on('close', (code) => resolve({ code, stdout }))
+    child.stdin.end(typeof input === 'string' ? input : JSON.stringify(input))
+  })
+}
+
+function configure(home, url) {
+  mkdirSync(join(home, '.config/cc-notifier'), { recursive: true })
+  writeFileSync(join(home, '.config/cc-notifier/env'), `CC_NOTIFIER_BACKEND_URL=${url}\nCC_NOTIFIER_SHARED_SECRET=s3cret\nCC_NOTIFIER_MACHINE=MacBook\n`)
+}
+
+test('手番の終わりを、設定にあるバックエンドへ送る', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}/`)
+  const done = await runHook(
+    { hook_event_name: 'Stop', session_id: 's1', cwd: '/x/factory', transcript_path: '/nonexistent', last_assistant_message: '終わり' },
+    tmp,
+    { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X' },
+  )
+  assert.deepEqual(done, { code: 0, stdout: '' })
+  assert.equal(received.length, 1)
+  assert.equal(received[0].path, '/v1/events')
+  assert.equal(received[0].auth, 'Bearer s3cret')
+  assert.equal(received[0].body.event, 'stop')
+  assert.equal(received[0].body.machine, 'MacBook')
+  assert.equal(received[0].body.agent, 'claude')
+  assert.equal(received[0].body.message, '終わり')
+  assert.ok(Math.abs(received[0].body.at - Date.now()) < 60_000)
+  // Claude Code のセッションのディレクトリが無いマシンでは、Claude Code の一覧は分からない
+  assert.deepEqual(received[0].body.alive, { codex: [] })
+  assert.equal(received[0].body.url, 'https://claude.ai/code/session_01X')
+})
+
+test('確認待ちのあとのツールの実行だけが、再開として届く', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const post = { hook_event_name: 'PostToolUse', session_id: 's1', cwd: '/x' }
+  await runHook(post, tmp)
+  assert.equal(received.length, 0)
+  await runHook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'm' }, tmp)
+  await runHook(post, tmp)
+  await runHook(post, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['wait', 'resume'])
+  assert.equal(existsSync(join(tmp, '.cache/cc-notifier/waiting/s1')), false)
+})
+
+test('再開を送れなかったら、次のツールの実行でもう一度送る', async (t) => {
+  let fail = true
+  const events = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      const event = JSON.parse(body).event
+      if (event === 'resume' && fail) {
+        res.statusCode = 500
+      } else {
+        events.push(event)
+      }
+      res.end('{}')
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${server.address().port}`)
+  const post = { hook_event_name: 'PostToolUse', session_id: 's1', cwd: '/x', tool_name: 'Bash' }
+  await runHook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'Claude needs your permission to use Bash' }, tmp)
+  await runHook(post, tmp)
+  fail = false
+  await runHook({ ...post, tool_name: 'Read' }, tmp)
+  await runHook(post, tmp)
+  assert.deepEqual(events, ['wait', 'resume'])
+})
+
+test('セッションの終わりは、ワークスペースの名前を聞かずにすぐ送る', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const slow = join(tmp, 'cmux')
+  writeFileSync(slow, '#!/bin/sh\nsleep 2\n', { mode: 0o755 })
+  const started = Date.now()
+  await runHook({ hook_event_name: 'SessionEnd', session_id: 's1', cwd: '/x' }, tmp, { CMUX_WORKSPACE_ID: 'A', CMUX_BUNDLED_CLI_PATH: slow })
+  assert.equal(received[0].body.event, 'end')
+  assert.ok(Date.now() - started < 1500)
+})
+
+test('人が向き合っていないセッションは送らない', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
+  // `claude -p` は、kind が interactive で、起動のしかたが sdk-cli のファイルを書く（2.1.358 で確かめた）
+  writeFileSync(join(tmp, '.claude/sessions/1.json'), JSON.stringify({ sessionId: 's1', kind: 'interactive', entrypoint: 'sdk-cli', pid: process.pid }))
+  await runHook({ hook_event_name: 'Stop', session_id: 's1', cwd: '/x' }, tmp)
+  assert.equal(received.length, 0)
+})
+
+test('バックグラウンドのセッションは、本人の答えを待つので送る', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
+  writeFileSync(join(tmp, '.claude/sessions/1.json'), JSON.stringify({ sessionId: 's1', kind: 'bg', entrypoint: 'cli', pid: process.pid }))
+  await runHook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'm' }, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['wait'])
+})
+
+test('設定が無い、届かない、入力が壊れている、のどれでもフックは失敗しない', async () => {
+  const stop = { hook_event_name: 'Stop', session_id: 's1', cwd: '/x' }
+  assert.deepEqual(await runHook(stop, tmp), { code: 0, stdout: '' })
+  configure(tmp, 'http://127.0.0.1:1')
+  assert.deepEqual(await runHook(stop, tmp), { code: 0, stdout: '' })
+  assert.deepEqual(await runHook('not json', tmp), { code: 0, stdout: '' })
+})
+
+test('本人が止めた手番と、失敗で終わった手番を送る', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(prompt(900)) }
+  await runHook({ ...base, hook_event_name: 'Interrupt', source: 'user', reason: 'stop' }, tmp)
+  await runHook({ ...base, hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: 'API Error' }, tmp)
+  assert.deepEqual(received.map((r) => [r.body.event, r.body.turn_seconds, r.body.message]), [['stop', 0, null], ['fail', null, 'API Error']])
+})
+
+test('本人以外が止めた手番は、ふつうの手番の終わりとして送る', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const started = { ...prompt(0), timestamp: new Date(Date.now() - 900_000).toISOString() }
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(started), hook_event_name: 'Interrupt' }
+  await runHook({ ...base, source: 'system', reason: 'permission denied' }, tmp)
+  assert.equal(received[0].body.event, 'stop')
+  assert.ok(received[0].body.turn_seconds >= 900)
+  assert.equal(received[0].body.message, 'permission denied')
+})
+
+test('60 秒に届いていない手番を、60 秒と数えない', () => {
+  const now = Date.parse('2026-12-29T00:01:00.000Z')
+  const at = (ms) => transcript({ type: 'user', timestamp: new Date(now - ms).toISOString(), message: { content: 'やって' }, origin: { kind: 'human' } })
+  assert.equal(turnSeconds({ hook_event_name: 'Stop', transcript_path: at(59_999) }, now), 59)
+  assert.equal(turnSeconds({ hook_event_name: 'Stop', transcript_path: at(60_000) }, now), 60)
+})
+
+test('送り先は、https か、このマシン自身だけ', () => {
+  const url = (value) => backendUrl({ CC_NOTIFIER_BACKEND_URL: value })
+  assert.equal(url('https://example.workers.dev/'), 'https://example.workers.dev')
+  assert.equal(url('http://127.0.0.1:8787'), 'http://127.0.0.1:8787')
+  assert.equal(url('http://localhost:8787/'), 'http://localhost:8787')
+  // 共有シークレットを平文で流さない
+  assert.equal(url('http://example.workers.dev'), null)
+  assert.equal(url('http://localhost.example.com'), null)
+  assert.equal(url(''), null)
+})
+
+test('通知の本文を、絵文字の途中で切らない', () => {
+  assert.equal(clip('a😀', 2), 'a')
+  assert.equal(clip('a😀', 3), 'a😀')
+})
+
+test('つながらなかった確認待ちは、もう一度送る', async (t) => {
+  let calls = 0
+  const server = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      calls++
+      res.statusCode = calls === 1 ? 500 : 200
+      res.end('{}')
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${server.address().port}`)
+  await runHook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'm' }, tmp)
+  assert.equal(calls, 2)
+})
+
+test('設定のディレクトリを使い分けていても、ほかのディレクトリのセッションを生きているものとして送る', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  for (const [dir, id] of [['.claude', 'a'], ['work', 'b']]) {
+    mkdirSync(join(tmp, dir, 'sessions'), { recursive: true })
+    writeFileSync(join(tmp, dir, 'sessions/1.json'), JSON.stringify({ sessionId: id, pid: process.pid }))
+  }
+  const prompt = (id) => ({ hook_event_name: 'UserPromptSubmit', session_id: id, cwd: '/x' })
+  await runHook(prompt('b'), tmp, { CLAUDE_CONFIG_DIR: join(tmp, 'work') })
+  // 既定のディレクトリのセッションのフックも、使ったことのあるディレクトリを読む
+  await runHook(prompt('a'), tmp)
+  assert.deepEqual(received.map((r) => r.body.alive.claude.sort()), [['a', 'b'], ['a', 'b']])
+})
+
+test('セッションのディレクトリは、CLAUDE_CONFIG_DIR に合わせる', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const dir = join(tmp, 'other-config')
+  mkdirSync(join(dir, 'sessions'), { recursive: true })
+  writeFileSync(join(dir, 'sessions/1.json'), JSON.stringify({ sessionId: 's1', name: '別の設定', pid: process.pid }))
+  await runHook({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: '/x' }, tmp, { CLAUDE_CONFIG_DIR: dir })
+  assert.equal(received[0].body.name, '別の設定')
+  assert.deepEqual(received[0].body.alive, { claude: ['s1'], codex: [] })
+})
+
+test('再開を送っているあいだに届いた次の確認待ちは、消さない', async (t) => {
+  const marker = join(tmp, '.cache/cc-notifier/waiting/s1')
+  const notification = { hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'Claude needs your permission to use Bash' }
+  let next
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      // 再開を受け取ってから答えるまでのあいだに、次の確認待ちのフックが動く
+      if (JSON.parse(body).event === 'resume') next = runHook({ ...notification, message: 'Claude needs your permission to use Edit' }, tmp)
+      setTimeout(() => res.end('{}'), 300)
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${server.address().port}`)
+  await runHook(notification, tmp)
+  await runHook({ hook_event_name: 'PostToolUse', session_id: 's1', cwd: '/x', tool_name: 'Bash' }, tmp)
+  await next
+  assert.deepEqual(readWaiting(marker).map((w) => w.tool), ['Edit'])
+})
+
+test('同じツールの確認待ちが 2 件あるときは、2 件とも答えが出るまで再開としない', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const wait = { hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'Claude needs your permission to use Bash' }
+  const done = { hook_event_name: 'PostToolUse', session_id: 's1', cwd: '/x', tool_name: 'Bash' }
+  for (const input of [wait, wait, done]) await runHook(input, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['wait', 'wait'])
+  await runHook(done, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['wait', 'wait', 'resume'])
+})
+
+test('前のバージョンのフックが書いた目印（1 つのファイル）も、確認待ちとして扱う', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  mkdirSync(join(tmp, '.cache/cc-notifier/waiting'), { recursive: true })
+  writeFileSync(join(tmp, '.cache/cc-notifier/waiting/s1'), '')
+  await runHook({ hook_event_name: 'PostToolUse', session_id: 's1', cwd: '/x', tool_name: 'Bash' }, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['resume'])
+  assert.equal(existsSync(join(tmp, '.cache/cc-notifier/waiting/s1')), false)
+})
+
+test('知らないエージェントの名前で呼ばれたら、何も送らない', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const stop = { hook_event_name: 'Stop', session_id: 's1', cwd: '/x' }
+  assert.deepEqual(await runHook(stop, tmp, {}, ['unknown']), { code: 0, stdout: '' })
+  assert.deepEqual(await runHook(stop, tmp, {}, ['claude']), { code: 0, stdout: '' })
+  assert.deepEqual(received.map((r) => r.body.agent), ['claude'])
+})
+
+test('構文が正しい', () => {
+  execFileSync(process.execPath, ['--check', HOOK])
+})

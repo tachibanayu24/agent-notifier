@@ -56,7 +56,7 @@ fun SettingsScreen(
     var secret by rememberSaveable(config) { mutableStateOf(config?.sharedSecret.orEmpty()) }
 
     val urlError = url.trim().let {
-        if (it.isNotEmpty() && !it.startsWith("https://") && !it.startsWith("http://")) "http:// か https:// で始めてください" else null
+        if (it.isNotEmpty() && !it.startsWith("https://")) "https:// で始めてください" else null
     }
     val secretError = secret.trim().let {
         if (it.isNotEmpty() && it.length < MIN_SECRET_LENGTH) "$MIN_SECRET_LENGTH 文字以上にしてください" else null

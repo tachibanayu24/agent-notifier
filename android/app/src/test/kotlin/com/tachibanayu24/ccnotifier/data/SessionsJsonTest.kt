@@ -11,7 +11,7 @@ class SessionsJsonTest {
             """
             {"now": 1797140000000,
              "sessions": [
-               {"session_id": "s1", "machine": "MacBook", "workspace": "Factory kitting", "name": "通知の実装",
+               {"session_id": "s1", "machine": "MacBook", "agent": "codex", "workspace": "Factory kitting", "name": "通知の実装",
                 "cwd": "/Users/x/factory", "state": "working", "since": 1797139000000,
                 "url": "https://claude.ai/code/session_1"}
              ]}
@@ -23,6 +23,7 @@ class SessionsJsonTest {
                 Session(
                     sessionId = "s1",
                     machine = "MacBook",
+                    agent = "codex",
                     workspace = "Factory kitting",
                     name = "通知の実装",
                     cwd = "/Users/x/factory",

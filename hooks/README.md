@@ -16,7 +16,7 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
     CC_NOTIFIER_MACHINE=MacBook
     ```
 
-2. `~/.claude/settings.json` の `hooks` に、次の 6 つを足す（パスは置いた場所に合わせる）
+2. `~/.claude/settings.json` の `hooks` に、次の 9 つを足す（パスは置いた場所に合わせる）
 
     ```json
     {
@@ -25,17 +25,22 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
         "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
         "Notification":     [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
         "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
+        "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
         "Stop":             [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
+        "StopFailure":      [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
+        "Interrupt":        [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
         "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }]
       }
     }
     ```
 
-3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 7 つを足す。形は上と同じで、コマンドの最後に `codex` を付ける
+3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PreToolUse`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 8 つを足す。形は上と同じで、コマンドの最後にエージェントの名前（`codex`）を付ける。名前を省くと Claude Code として扱う。`PreToolUse` は本人への質問を拾うためのもので、`"matcher": "^request_user_input$"` を付けて、ほかのツールでは呼ばれないようにする
 
     ```json
     "Stop": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs codex", "timeout": 10 }] }]
     ```
+
+    Codex は、`Interrupt` と `SessionEnd` のフックを長くても 3 秒で打ち切る（`timeout` を長くしても変わらない）。この 2 つでは、フックは cmux に聞かずに、2 秒の期限で送る
 
     Codex は、信頼していないフックを動かさない。Codex の中で `/hooks` を開いて信頼する（cmux の中で起動した Codex では要らない）
 
@@ -50,10 +55,16 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 ## 動き
 
 - どのフックで何を送るかは、リポジトリの [README.md](../README.md) の表のとおり
-- PostToolUse はツールの実行のたびに呼ばれる。確認待ちの目印（`~/.cache/cc-notifier/waiting/<セッション ID>`）が無ければ、何も読まずに終わる
+- PostToolUse はツールの実行のたびに呼ばれる。確認待ちの目印（`~/.cache/cc-notifier/waiting/<セッション ID>/`）が無ければ、設定も読まず、何も送らずに終わる
+- 目印は、待ち 1 件を 1 ファイルにして、待っているサブエージェントとツールの名前を書く（並んで動くフックが、互いの待ちを上書きしないため）。同じツールが、同じところ（本体か、同じサブエージェント）で動いたら、その待ちを 1 件外す。待ちが 1 件も無くなったときだけ、再開として送る。再開が届かなかったら目印を戻し、次のツールの実行でもう一度送る
+- バックエンドに届かなかった出来事（つながらない、5xx）は、もう 1 回だけ送る。それでも届かなければ、あきらめる
+- 送り先は `https://` だけ（共有シークレットを平文で流さないため）。このマシン自身（`http://localhost`、`http://127.0.0.1`）は例外
+- 出来事には、フックが呼ばれた時刻を付ける。バックエンドは、この時刻の順に反映する
 - セッションの名前は `~/.claude/sessions/*.json` から、ワークスペースの名前は `cmux workspace list --json` から取る
-- Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/codex-sessions/` に書く。どちらのエージェントの出来事にも、両方の生きているセッションを付けて送る
-- `codex exec` は、会話記録の 1 行目にある起動のしかた（`source`）で見分けて、送らない
+- Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、エージェントごとの生きているセッションを付けて送る。Codex のプロセスを見つけられなかったセッションがあるあいだは、Codex の一覧を送らない（動いているセッションを消さないため）
+- `codex exec` は、会話記録の 1 行目にある起動のしかた（`source`、`originator`）で見分けて、送らない。会話記録を読めないセッションは、人が向き合っているものとして送る
+- `claude -p` と Agent SDK は、セッションのファイルの `entrypoint`（`sdk-cli` など）で見分けて、送らない（`kind` は、`claude -p` でも `interactive` になる）
+- Claude Code のセッションの一覧は `~/.claude/sessions/` から読む。`CLAUDE_CONFIG_DIR` で別のディレクトリを使ったことがあれば、それも読む（使ったディレクトリは `~/.cache/cc-notifier/claude-config-dirs/` に書き残す）
 - Codex のセッションには名前と開く URL を付けない。通知をタップするとアプリが開く
 - Claude Code の通知をタップしたときに開く URL は、環境変数 `CLAUDE_CODE_BRIDGE_SESSION_ID`（Remote Control につながっているときだけ入る）から作る
 
@@ -63,9 +74,19 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 cc-notify help "本番の DB に書く許可が要ります"
 ```
 
-- マシン名、いまのディレクトリ、cmux のワークスペースの名前、セッションの ID（`CLAUDE_CODE_SESSION_ID`、無ければ `CODEX_SESSION_ID`）、開く URL を付けて送る
-- 送れたら「本人に通知しました（1 台）」と出す。送れなかったら、理由を標準エラーに出して終了コード 1 で終わる（フックと違い、届かなかったことを呼んだ側が知る必要がある）
+- マシン名、呼んだエージェント、いまのディレクトリ、cmux のワークスペースの名前、セッションの ID（`CLAUDE_CODE_SESSION_ID`、`CODEX_SESSION_ID`）、開く URL を付けて送る
+- エージェントが別のエージェントを起動していると、環境変数は両方のものが残る。そのときは、親のプロセスをたどって、近いほうのエージェントのセッションとして送る
+- 送れたら「通知を送りました（1 台）」と出す（FCM が受け付けた台数で、端末に出たことまでは確かめない）。送れなかったら、理由を標準エラーに出して終了コード 1 で終わる（フックと違い、届かなかったことを呼んだ側が知る必要がある）
 - 人が向き合っていないセッション（`claude -p`）からも送れる
+
+## 構成
+
+| ファイル | 中身 |
+|---|---|
+| `cc-notifier-hook.mjs`、`cc-notify.mjs` | 入口 |
+| `lib.mjs` | どのエージェントにも共通の部品（設定、送る内容、動いているセッションの一覧、プロセス） |
+| `agents/index.mjs` | 対応しているエージェントの一覧と、エージェントの定義の項目 |
+| `agents/claude.mjs`、`agents/codex.mjs` | エージェントごとの定義 |
 
 ## 確かめる
 

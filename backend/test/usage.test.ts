@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseUsage, usageAlerts, type Alerted, type UsageAccount } from '../src/usage.ts'
+import { parseUsage, usageAlerts, withoutUnsent, type Alerted, type UsageAccount } from '../src/usage.ts'
 
 const claude = {
   name: 'claude',
@@ -109,4 +109,30 @@ test('対象のある枠は題に対象を出し、リセットの時刻が無�
   assert.deepEqual(usageAlerts({}, scoped, at).alerts, [
     { kind: 'wait', title: '[100%] claude 5h Fable', body: '枠を使い切りました', url: '', session_id: 'usage:claude:5h:Fable' },
   ])
+})
+
+test('リセットの時刻を過ぎたままの古い数字では、通知を繰り返さない', () => {
+  const stale: UsageAccount[] = [{ name: 'claude', plan: null, windows: [{ label: '5h', scope: null, used: 94, resets_at: 1000 }], extras: [] }]
+  let alerted: Alerted = {}
+  const counts = [500, 2000, 3000, 4000].map((now) => {
+    const result = usageAlerts(alerted, stale, now)
+    alerted = result.alerted
+    return result.alerts.length
+  })
+  assert.deepEqual(counts, [1, 0, 0, 0])
+})
+
+test('端末へ送れなかった通知は、通知済みにしない', () => {
+  const accounts: UsageAccount[] = [
+    { name: 'claude', plan: null, windows: [{ label: '5h', scope: null, used: 100, resets_at: 9000 }], extras: [] },
+    { name: 'codex', plan: null, windows: [{ label: '5h', scope: null, used: 91, resets_at: 9000 }], extras: [] },
+  ]
+  const before: Alerted = { 'claude:5h': { level: 90, resets_at: 9000 } }
+  const { alerts, alerted } = usageAlerts(before, accounts, 1000)
+  assert.equal(alerts.length, 2)
+  const kept = withoutUnsent(before, alerted, alerts)
+  assert.deepEqual(kept, before)
+  // 次に数字が届いたら、もう一度通知する
+  assert.equal(usageAlerts(kept, accounts, 2000).alerts.length, 2)
+  assert.deepEqual(withoutUnsent(before, alerted, []), alerted)
 })
