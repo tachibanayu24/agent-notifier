@@ -5,10 +5,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Bundle
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.tachibanayu24.ccnotifier.MainActivity
 import com.tachibanayu24.ccnotifier.R
 import com.tachibanayu24.ccnotifier.data.agentMark
@@ -44,8 +48,8 @@ object Notifier {
         // 消した直後は、まだ出ている一覧に残っていることがあるので、消したものは除いて数える
         val active = nm.activeNotifications
             .filter { NotificationKey(it.tag.orEmpty(), it.id) !in canceled }
-            .map { it.notification.group to (it.tag == SUMMARY_TAG) }
-        for (kind in emptyGroups(active)) summaryKey(kind).let { nm.cancel(it.tag, it.id) }
+            .map { it.notification.group to NotificationKey(it.tag.orEmpty(), it.id) }
+        for (key in emptySummaries(active)) nm.cancel(key.tag, key.id)
     }
 
     /** 出ている通知が、`at` より後の出来事で出たものか。出ていない、時刻が分からないときは false */
@@ -67,8 +71,12 @@ object Notifier {
         val kind = event.kind
         // どのエージェントの通知かを、アイコンと、アプリ名の横の文字で見分けられるようにする
         val agent = agentMark(event.agent)
+        val icon = agent?.icon ?: R.drawable.ic_clawd
+        val group = groupOf(kind, event.agent)
+        val summaryKey = summaryKey(kind, event.agent)
         val notification = NotificationCompat.Builder(context, kind.channelId)
-            .setSmallIcon(agent?.icon ?: R.drawable.ic_clawd)
+            .setSmallIcon(icon)
+            .apply { agent?.let { setColor(it.tint.toArgb()).setLargeIcon(logo(context, it.icon, it.tint.toArgb())) } }
             .setSubText(agent?.label)
             .addExtras(Bundle().apply { event.at?.let { putLong(EXTRA_AT, it) } })
             .setContentTitle(event.title)
@@ -76,26 +84,48 @@ object Notifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(event.body))
             .setAutoCancel(true)
             .setContentIntent(tapIntent(context, event.url, requestCode = key.hashCode()))
-            .setGroup(kind.group)
+            .setGroup(group)
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .build()
         // 束の見出し。知らせるのは中身の通知だけにして、見出しでは震えない
         val summary = NotificationCompat.Builder(context, kind.channelId)
-            .setSmallIcon(R.drawable.ic_clawd)
-            .setContentTitle(kind.channelName)
+            .setSmallIcon(icon)
+            .apply { agent?.let { setColor(it.tint.toArgb()).setLargeIcon(logo(context, it.icon, it.tint.toArgb())) } }
+            .setSubText(agent?.label)
+            .setContentTitle(agent?.let { "${kind.channelName} · ${it.label}" } ?: kind.channelName)
             .setAutoCancel(true)
-            .setContentIntent(tapIntent(context, null, requestCode = summaryKey(kind).hashCode()))
-            .setGroup(kind.group)
+            .setContentIntent(tapIntent(context, null, requestCode = summaryKey.hashCode()))
+            .setGroup(group)
             .setGroupSummary(true)
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .build()
         try {
             nm.notify(key.tag, key.id, notification)
-            summaryKey(kind).let { nm.notify(it.tag, it.id, summary) }
+            nm.notify(summaryKey.tag, summaryKey.id, summary)
         } catch (_: SecurityException) {
             // Android 13 以上で POST_NOTIFICATIONS が許可されていない
         }
     }
+
+    /**
+     * エージェントのロゴの画像。小さいアイコンの代わりにアプリのアイコンを出す端末（One UI など）でも、
+     * どのエージェントの通知かを見分けられるように、通知の大きいアイコンに出す
+     */
+    private fun logo(context: Context, icon: Int, tint: Int): Bitmap? {
+        val drawable = ContextCompat.getDrawable(context, icon)?.mutate() ?: return null
+        val size = (48 * context.resources.displayMetrics.density).toInt()
+        val inset = size / 5
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(LOGO_BACKGROUND)
+        drawable.setTint(tint)
+        drawable.setBounds(inset, inset, size - inset, size - inset)
+        drawable.draw(canvas)
+        return bitmap
+    }
+
+    /** アプリの背景と同じ色 */
+    private const val LOGO_BACKGROUND = 0xFF16161E.toInt()
 
     private fun tapIntent(context: Context, url: String?, requestCode: Int): PendingIntent {
         val intent = if (url != null) {
