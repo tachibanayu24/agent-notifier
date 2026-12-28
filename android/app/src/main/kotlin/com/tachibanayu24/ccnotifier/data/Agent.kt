@@ -8,13 +8,14 @@ import com.tachibanayu24.ccnotifier.R
  * アプリがロゴを持っているエージェント。`id` は、フックの agents/ にある `id` と同じ。
  * エージェントを足すときは、ここに 1 行と、ロゴの drawable を足す。
  */
-enum class Agent(val id: String, val label: String, @DrawableRes val icon: Int, val tint: Color) {
-    Claude("claude", "Claude Code", R.drawable.ic_clawd, Color(0xFFD77757)),
+/** `brand` は、ロゴに決まった色があるときの色。無ければ、ロゴを文字の色で描く */
+enum class Agent(val id: String, val label: String, @DrawableRes val icon: Int, val tint: Color, val brand: Color? = null) {
+    Claude("claude", "Claude Code", R.drawable.ic_clawd, Color(0xFFD77757), brand = Color(0xFFD77757)),
     Codex("codex", "Codex", R.drawable.ic_codex, Color(0xFFC0CAF5)),
 }
 
 /** 一覧と通知に出す、エージェントの印 */
-data class AgentMark(val label: String, @DrawableRes val icon: Int, val tint: Color)
+data class AgentMark(val label: String, @DrawableRes val icon: Int, val tint: Color, val brand: Color? = null)
 
 /**
  * エージェントの名前（`id`）から、出す印を決める。
@@ -24,5 +25,5 @@ data class AgentMark(val label: String, @DrawableRes val icon: Int, val tint: Co
 fun agentMark(id: String?): AgentMark? {
     if (id.isNullOrBlank()) return null
     val known = Agent.entries.firstOrNull { it.id == id }
-    return known?.let { AgentMark(it.label, it.icon, it.tint) } ?: AgentMark(id, R.drawable.ic_agent, Color(0xFF737AA2))
+    return known?.let { AgentMark(it.label, it.icon, it.tint, it.brand) } ?: AgentMark(id, R.drawable.ic_agent, Color(0xFF737AA2))
 }

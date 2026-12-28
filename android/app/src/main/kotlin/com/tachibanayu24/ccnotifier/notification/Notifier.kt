@@ -5,8 +5,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import androidx.compose.ui.graphics.toArgb
@@ -15,6 +17,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.tachibanayu24.ccnotifier.MainActivity
 import com.tachibanayu24.ccnotifier.R
+import com.tachibanayu24.ccnotifier.data.AgentMark
 import com.tachibanayu24.ccnotifier.data.agentMark
 
 object Notifier {
@@ -76,7 +79,7 @@ object Notifier {
         val summaryKey = summaryKey(kind, event.agent)
         val notification = NotificationCompat.Builder(context, kind.channelId)
             .setSmallIcon(icon)
-            .apply { agent?.let { setColor(it.tint.toArgb()).setLargeIcon(logo(context, it.icon, it.tint.toArgb())) } }
+            .apply { agent?.let { setColor(it.tint.toArgb()).setLargeIcon(logo(context, it)) } }
             .setSubText(agent?.label)
             .addExtras(Bundle().apply { event.at?.let { putLong(EXTRA_AT, it) } })
             .setContentTitle(event.title)
@@ -90,7 +93,7 @@ object Notifier {
         // 束の見出し。知らせるのは中身の通知だけにして、見出しでは震えない
         val summary = NotificationCompat.Builder(context, kind.channelId)
             .setSmallIcon(icon)
-            .apply { agent?.let { setColor(it.tint.toArgb()).setLargeIcon(logo(context, it.icon, it.tint.toArgb())) } }
+            .apply { agent?.let { setColor(it.tint.toArgb()).setLargeIcon(logo(context, it)) } }
             .setSubText(agent?.label)
             .setContentTitle(agent?.let { "${kind.channelName} · ${it.label}" } ?: kind.channelName)
             .setAutoCancel(true)
@@ -109,23 +112,19 @@ object Notifier {
 
     /**
      * エージェントのロゴの画像。小さいアイコンの代わりにアプリのアイコンを出す端末（One UI など）でも、
-     * どのエージェントの通知かを見分けられるように、通知の大きいアイコンに出す
+     * どのエージェントの通知かを見分けられるように、通知の大きいアイコンに出す。
+     * 背景は透過にする。決まった色の無いロゴは、端末のテーマに合わせて白か黒で描く
      */
-    private fun logo(context: Context, icon: Int, tint: Int): Bitmap? {
-        val drawable = ContextCompat.getDrawable(context, icon)?.mutate() ?: return null
+    private fun logo(context: Context, agent: AgentMark): Bitmap? {
+        val drawable = ContextCompat.getDrawable(context, agent.icon)?.mutate() ?: return null
+        val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val size = (48 * context.resources.displayMetrics.density).toInt()
-        val inset = size / 5
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(LOGO_BACKGROUND)
-        drawable.setTint(tint)
-        drawable.setBounds(inset, inset, size - inset, size - inset)
-        drawable.draw(canvas)
+        drawable.setTint(agent.brand?.toArgb() ?: if (night) Color.WHITE else Color.BLACK)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(Canvas(bitmap))
         return bitmap
     }
-
-    /** アプリの背景と同じ色 */
-    private const val LOGO_BACKGROUND = 0xFF16161E.toInt()
 
     private fun tapIntent(context: Context, url: String?, requestCode: Int): PendingIntent {
         val intent = if (url != null) {
