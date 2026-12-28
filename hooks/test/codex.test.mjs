@@ -222,14 +222,15 @@ test('本体とサブエージェントが同時に待っているときは、�
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
   const bash = { ...base, tool_name: 'Bash', tool_input: {} }
   await run([
-    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'a' },
-    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'b' },
+    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'a', tool_input: { description: 'a の理由' } },
+    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'b', tool_input: { description: 'b の理由' } },
     { ...bash, hook_event_name: 'PostToolUse', agent_id: 'b' },
   ])
-  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait'])
+  // b に答えが出たら、通知に出ている b の本文を、まだ待っている a の本文で出し直す
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'a の理由'], ['wait', 'b の理由'], ['wait', 'a の理由']])
   assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map(({ actor, tool }) => [actor, tool]), [['a', 'Bash']])
   await run([{ ...bash, hook_event_name: 'PostToolUse', agent_id: 'a' }])
-  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'resume'])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'wait', 'resume'])
   assert.ok(!existsSync(join(tmp, '.cache/cc-notifier/waiting/s1')))
 })
 

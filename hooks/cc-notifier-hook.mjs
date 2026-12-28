@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { actorOf, addWaiting, backendUrl, buildEvent, clearWaiting, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
+import { actorOf, addWaiting, backendUrl, buildEvent, clearWaiting, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -75,21 +75,34 @@ async function main() {
   const session = agent.open(input, event, where)
   if (session === false) return
 
-  let answered = null
+  // `sent` は実際に送る出来事。`restore` は、送れなかったときに戻す目印
+  let sent = event
+  let message = agent.messageFor(input, event)
+  let restore = null
   if (event === 'wait') {
-    addWaiting(marker, agent.waitingFor(input))
+    addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, 1000) : null })
   } else if (event === 'resume') {
-    answered = takeWaiting(marker, waiting, input)
-    // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
+    const answered = takeWaiting(marker, waiting, input)
+    if (!answered) return
     // 外してから読み直す（同時に答えが出たときに、どちらのフックも送らずに終わらないように）
-    if (!answered || readWaiting(marker)) return
+    const [remaining] = readWaiting(marker) ?? []
+    if (remaining) {
+      // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
+      // 通知には、最後に届いた待ちの本文が出ている。それに答えが出たのなら、残っている待ちの本文で出し直す
+      // 同じ本文なら、出し直しても変わらない（端末を振動させるだけになる）
+      if (!remaining.message || remaining.message === answered.message) return
+      sent = 'wait'
+      message = remaining.message
+    } else {
+      restore = answered
+    }
   } else {
     clearWaiting(marker)
   }
 
   // セッションの終わりと、エージェントがすぐ打ち切るフックは、間に合うように、cmux に聞かずに短い期限で送る
   const hurried = event === 'end' || agent.hurried(input)
-  const body = buildEvent(event, input, {
+  const body = buildEvent(sent, input, {
     agent,
     at,
     env: process.env,
@@ -97,12 +110,12 @@ async function main() {
     name: session.name,
     workspace: hurried ? null : workspaceTitle(process.env),
     alive: aliveSessionIds(where),
-    message: agent.messageFor(input, event),
+    message,
     seconds: event === 'stop' ? agent.turnSeconds(input, at) : null,
   })
   const res = await post(url, config.CC_NOTIFIER_SHARED_SECRET, body, hurried ? [2000] : [4000, 3000], at + BUDGET_MS)
   // 再開が届かなかったら、目印を戻す。次のツールの実行でもう一度送る
-  if (answered && !res?.ok) addWaiting(marker, answered)
+  if (restore && !res?.ok) addWaiting(marker, restore)
 }
 
 main().catch(() => {}).finally(() => process.exit(0))

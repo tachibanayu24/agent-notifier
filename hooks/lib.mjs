@@ -71,7 +71,7 @@ export const answered = (waiting, input) => answeredIndex(waiting, input) >= 0
 /**
  * 確認待ちの目印を読む。セッションごとのディレクトリに、待ち 1 件を 1 ファイルで置く
  * （並んで動くフックが、互いの待ちを上書きしないように、作ると消すだけで表す）。無ければ null。
- * 返す要素の `file` は、その待ちのファイル名。
+ * 返す要素の `file` は、その待ちのファイル名。古い順に並ぶ。
  */
 export function readWaiting(dir) {
   let names
@@ -79,7 +79,7 @@ export function readWaiting(dir) {
     names = readdirSync(dir)
   } catch (e) {
     // 前のバージョンのフックは、1 つのファイルに書いていた。何を待っているか分からない確認待ちとして扱う
-    return e.code === 'ENOTDIR' ? [{ actor: null, tool: '', file: null }] : null
+    return e.code === 'ENOTDIR' ? [{ actor: null, tool: '', message: null, file: null }] : null
   }
   const waiting = []
   for (const file of names.filter((name) => name.endsWith('.json')).sort()) {
@@ -90,17 +90,25 @@ export function readWaiting(dir) {
       continue // ほかのフックが消した
     }
     try {
-      const { actor, tool } = JSON.parse(text)
-      waiting.push({ actor: typeof actor === 'string' ? actor : null, tool: typeof tool === 'string' ? tool : '', file })
+      const { actor, tool, message } = JSON.parse(text)
+      waiting.push({
+        actor: typeof actor === 'string' ? actor : null,
+        tool: typeof tool === 'string' ? tool : '',
+        message: typeof message === 'string' ? message : null,
+        file,
+      })
     } catch {
-      waiting.push({ actor: null, tool: '', file })
+      waiting.push({ actor: null, tool: '', message: null, file })
     }
   }
   return waiting.length > 0 ? waiting : null
 }
 
-/** 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする */
-export function addWaiting(dir, { actor, tool }) {
+/**
+ * 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする。
+ * `message` は通知の本文。ほかの待ちに先に答えが出たときに、残った待ちの本文で通知を出し直すのに使う
+ */
+export function addWaiting(dir, { actor, tool, message = null }) {
   try {
     mkdirSync(dir, { recursive: true })
   } catch {
@@ -110,7 +118,7 @@ export function addWaiting(dir, { actor, tool }) {
   }
   const path = join(dir, `${Date.now()}-${process.pid}.json`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool }))
+  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool, message }))
   renameSync(`${path}.tmp`, path)
 }
 
