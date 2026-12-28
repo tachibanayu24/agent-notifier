@@ -121,8 +121,20 @@ test('生きているセッションだけを返し、落ちたセッション�
   assert.deepEqual(aliveTrackedSessionIds(dir), [])
   remember(dir, 'live', { pid: 1, procStart: 'Fri Dec 25 00:15:20 2026' })
   remember(dir, 'dead', { pid: 2, procStart: 'Fri Dec 25 00:15:20 2026' })
-  remember(dir, 'unknown', null)
   assert.deepEqual(aliveTrackedSessionIds(dir, () => new Map([[1, null]])), ['live'])
+  assert.deepEqual(readdirSync(dir), ['live.json'])
+})
+
+test('プロセスの分からないセッションがあるあいだは、生きているセッションが分からないとする', () => {
+  // 分かった分だけを送ると、動いているのにプロセスを見つけられなかったセッションが消される
+  const dir = join(tmp, 'sessions')
+  remember(dir, 'live', { pid: 1, procStart: 'Fri Dec 25 00:15:20 2026' })
+  remember(dir, 'unknown', null)
+  const starts = () => new Map([[1, null]])
+  assert.equal(aliveTrackedSessionIds(dir, starts), null)
+  assert.deepEqual(readdirSync(dir).sort(), ['live.json', 'unknown.json'])
+  // 終わりの出来事を送れずに落ちたものが、いつまでも残らないようにする
+  assert.deepEqual(aliveTrackedSessionIds(dir, starts, Date.now() + 25 * 3600_000), ['live'])
   assert.deepEqual(readdirSync(dir), ['live.json'])
 })
 

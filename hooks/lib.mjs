@@ -1,7 +1,7 @@
 // どのエージェントにも共通の部品。エージェントごとに違うところは agents/ に置く。
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, join } from 'node:path'
 
@@ -128,13 +128,15 @@ export function aliveSessionIds(sessionsDir, processStarts = runningProcessStart
 /** 一覧を残さないエージェントのセッションを、フックが書き残す場所。 */
 export const trackedDir = (home, agentId) => join(home, '.cache/cc-notifier/sessions', agentId)
 
-/** 動いているセッションとして書き残す。`found` は、エージェントのプロセス（`{pid, procStart}`）。 */
+/**
+ * 動いているセッションとして書き残す。`found` は、エージェントのプロセス（`{pid, procStart}`）。
+ * プロセスが分からなかったときも、分からないセッションがあることを書き残す。
+ */
 export function remember(dir, sessionId, found) {
-  if (!found) return
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `${sessionId}.json`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found.pid, procStart: found.procStart }))
+  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
   renameSync(`${path}.${process.pid}`, path)
 }
 
@@ -142,8 +144,14 @@ export function forget(dir, sessionId) {
   rmSync(join(dir, `${sessionId}.json`), { force: true })
 }
 
-/** フックが書き残したセッションのうち、生きているものの ID。分からなければ null。落ちたセッションのファイルは捨てる。 */
-export function aliveTrackedSessionIds(dir, processStarts) {
+/** プロセスの分からないセッションを、出来事が届かなくなってから、動いているかもしれないものとして扱う長さ */
+const UNKNOWN_FOR_MS = 24 * 3600_000
+
+/**
+ * フックが書き残したセッションのうち、生きているものの ID。分からなければ null。落ちたセッションのファイルは捨てる。
+ * プロセスの分からないセッションがあるあいだは、どれが落ちたかを決められないので、分からないとする。
+ */
+export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
   let names
   try {
     names = readdirSync(dir).filter((f) => f.endsWith('.json'))
@@ -152,6 +160,20 @@ export function aliveTrackedSessionIds(dir, processStarts) {
     return e.code === 'ENOENT' ? [] : null
   }
   if (names.length === 0) return []
+  const { sessions, complete } = readSessions(dir)
+  if (!complete) return null
+  let unknown = false
+  for (const session of sessions) {
+    if (session.pid !== null) continue
+    const path = join(dir, `${session.sessionId}.json`)
+    try {
+      if (now - statSync(path).mtimeMs < UNKNOWN_FOR_MS) unknown = true
+      else rmSync(path, { force: true })
+    } catch {
+      // ほかのフックが消した
+    }
+  }
+  if (unknown) return null
   const alive = aliveSessionIds(dir, processStarts)
   if (alive) for (const name of names) if (!alive.includes(basename(name, '.json'))) rmSync(join(dir, name), { force: true })
   return alive
