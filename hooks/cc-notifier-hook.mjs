@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { addWaiting, backendUrl, buildEvent, clearWaiting, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
+import { actorOf, addWaiting, backendUrl, buildEvent, clearWaiting, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -64,6 +64,9 @@ async function main() {
   const waiting = readWaiting(marker)
   const event = agent.eventFor(input, waiting)
   if (!event) return
+  // サブエージェントのフックも、親と同じ session_id で届く。サブエージェントが指示を受けた、終わった、失敗した、は
+  // セッションの手番の始まりや終わりではない。本人に関係するのは、確認待ちとその答えだけ
+  if (actorOf(input) !== '' && event !== 'wait' && event !== 'resume') return
 
   const config = loadConfig(CONFIG)
   const url = backendUrl(config)

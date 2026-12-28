@@ -372,6 +372,18 @@ test('本人が止めた手番と、失敗で終わった手番を送る', async
   assert.deepEqual(received.map((r) => [r.body.event, r.body.turn_seconds, r.body.message]), [['stop', 0, null], ['fail', null, 'API Error']])
 })
 
+test('サブエージェントの失敗や終わりは、セッションの出来事として送らない', async (t) => {
+  // サブエージェントが API のエラーで終わっても、親は動き続ける
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const base = { session_id: 's1', cwd: '/x', agent_id: 'sub1' }
+  await runHook({ ...base, hook_event_name: 'StopFailure', error: 'invalid_request', last_assistant_message: 'API Error: 400' }, tmp)
+  await runHook({ ...base, hook_event_name: 'Stop' }, tmp)
+  await runHook({ ...base, hook_event_name: 'Interrupt', source: 'system' }, tmp)
+  assert.equal(received.length, 0)
+})
+
 test('本人以外が止めた手番は、ふつうの手番の終わりとして送る', async (t) => {
   const { server, received, port } = await receiver()
   t.after(() => server.close())

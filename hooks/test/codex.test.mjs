@@ -268,6 +268,19 @@ test('同じツールの確認待ち 2 件に、同時に答えが出ても、�
   assert.equal(readWaiting(dir), null)
 })
 
+test('サブエージェントが指示を受けても、ほかのサブエージェントの確認待ちを解除しない', async (t) => {
+  // Codex は、サブエージェントへの指示でも UserPromptSubmit を、親の session_id と agent_id を付けて呼ぶ
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([
+    { ...base, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: {}, agent_id: 'a' },
+    { ...base, hook_event_name: 'UserPromptSubmit', agent_id: 'b' },
+    { ...base, hook_event_name: 'Stop', agent_id: 'b' },
+  ])
+  assert.deepEqual(received.map((b) => b.event), ['wait'])
+  assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor), ['a'])
+})
+
 test('codex exec は送らない', async (t) => {
   const { received, run } = await setup(t)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta('exec', 'codex_exec')) }
