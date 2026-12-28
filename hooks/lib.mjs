@@ -7,12 +7,14 @@ import { basename, join } from 'node:path'
 
 const TAIL_BYTES = 4_000_000
 
+/** この入力を起こしたサブエージェントの ID。セッションの本体なら空文字。サブエージェントのフックも、親と同じ session_id で届く */
+export const actorOf = (input) => (typeof input?.agent_id === 'string' ? input.agent_id : '')
+
 /**
  * どのエージェントでも同じ名前で届くフックが表す出来事の名前。送らないものは null。
- * `waiting` は確認待ちの目印（`{actor, tool}`）で、確認待ちでなければ null。
- * `actor` は、この入力を起こしたサブエージェントの ID。セッションの本体なら空文字。
+ * `waiting` は確認待ちの目印（`{actor, tool}` の配列）で、確認待ちでなければ null。
  */
-export function commonEventFor(input, waiting, actor = '') {
+export function commonEventFor(input, waiting) {
   switch (input?.hook_event_name) {
     case 'SessionStart':
       // 圧縮のあとの再開は手番の途中なので、新しいセッションとして扱わない
@@ -20,7 +22,7 @@ export function commonEventFor(input, waiting, actor = '') {
     case 'UserPromptSubmit':
       return 'prompt'
     case 'PostToolUse':
-      return answered(waiting, actor, input.tool_name) ? 'resume' : null
+      return answered(waiting, input) ? 'resume' : null
     case 'Stop':
       return 'stop'
     case 'SessionEnd':
@@ -31,18 +33,20 @@ export function commonEventFor(input, waiting, actor = '') {
 }
 
 /**
- * 確認待ちのあとに、待っていたツールが動いたか。動いたら、本人が答えたということ。
+ * 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。無ければ -1。
+ * 待っていたツールが動いたら、本人が答えたということ。
  * 並列のツールや、ほかのサブエージェントのツールが終わっただけのときは、まだ待っている。
  * 目印に入っているのは分かったことだけで、誰が待っているか分からなければ `actor` が null、
  * どのツールか分からなければ `tool` が空文字。分からないものは比べない。
  */
-export function answered(waiting, actor, tool) {
-  if (waiting === null) return false
-  if (waiting.actor !== null && waiting.actor !== actor) return false
-  return waiting.tool === '' || waiting.tool === tool
+export function answeredIndex(waiting, input) {
+  const actor = actorOf(input)
+  return (waiting ?? []).findIndex((w) => (w.actor === null || w.actor === actor) && (w.tool === '' || w.tool === input?.tool_name))
 }
 
-/** 確認待ちの目印を読む。無ければ null。 */
+export const answered = (waiting, input) => answeredIndex(waiting, input) >= 0
+
+/** 確認待ちの目印を読む。本体とサブエージェントが同時に待つことがあるので、配列で持つ。無ければ null。 */
 export function readWaiting(path) {
   let text
   try {
@@ -51,11 +55,14 @@ export function readWaiting(path) {
     return null
   }
   try {
-    const { actor, tool } = JSON.parse(text)
-    return { actor: typeof actor === 'string' ? actor : null, tool: typeof tool === 'string' ? tool : '' }
+    const waiting = JSON.parse(text)
+      .filter((w) => w && typeof w === 'object')
+      .map(({ actor, tool }) => ({ actor: typeof actor === 'string' ? actor : null, tool: typeof tool === 'string' ? tool : '' }))
+    if (waiting.length > 0) return waiting
   } catch {
-    return { actor: null, tool: '' }
+    // 読めない目印は、何を待っているか分からない確認待ちとして扱う
   }
+  return [{ actor: null, tool: '' }]
 }
 
 /** 会話記録の末尾。読めなければ null。 */

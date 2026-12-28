@@ -39,7 +39,7 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 
 `event` は `start`、`prompt`、`wait`、`resume`、`stop`、`fail`、`end`。`agent`、`at` と、`workspace` 以降は省ける。
 
-- `at` は、出来事がフックの側で起きた時刻（ミリ秒）。同じセッションの出来事は、届いた順ではなくこの順に反映し、古いものは捨てる（応答の `applied` が false になる）。省くと、届いた時刻を使う
+- `at` は、出来事がフックの側で起きた時刻（ミリ秒）。同じセッションの出来事は、届いた順ではなくこの順に反映し、古いものは捨てる（応答の `applied` が false になる）。省くと、届いた時刻を使う。終わったセッションの ID と終わった時刻は 1 日残し、それより前の出来事で行を作り直さない
 - `alive` は、エージェントごとの、そのマシンで生きているセッションの ID。入っているエージェントの行のうち、一覧に無く、`at` より前の出来事しか届いていない行を消す。一覧が分からないエージェントは入れない
 - `url` は `https://` で始まるものだけを受け取る
 - 長さの上限は、`machine` が 80、`session_id` が 200（超えると受け取らない）、`workspace` と `name` が 120、`cwd` が 1000、`url` が 500 文字
@@ -80,9 +80,9 @@ FCM で送るのは data メッセージだけ。
 | `type` | 中身 | 優先度 |
 |---|---|---|
 | `notify` | `kind`、`title`、`body`、`url`、`session_id`、セッションの通知では `agent`、`at`、`ended` | high |
-| `sync` | `session_id`、`state`（`working`、`waiting`、`idle`、`ended`）、`at`、`ended` | normal |
+| `sync` | `session_id`、`state`（`working`、`waiting`、`idle`、`ended`、`unchanged`）、`at`、`ended` | normal |
 
-`at` は、もとになった出来事が起きた時刻。FCM は届く順を保証しないので、端末は、これより後の出来事で出した確認待ちの通知を消さない。`ended` は、その出来事で一覧から消えたセッションの ID（カンマ区切り）で、端末はそれらの確認待ちの通知を消す。
+`at` は、もとになった出来事が起きた時刻。FCM は届く順を保証しないので、端末は、これより後の出来事で出した確認待ちの通知を消さない。`ended` は、その出来事で一覧から消えたセッションの ID（カンマ区切り）で、端末はそれらの確認待ちの通知を消す。多いときは、12 個ずつ別の `sync` に分けて送る（FCM の data は 4096 バイトまで）。`state` が `unchanged` の `sync` は、`ended` だけを伝える。
 
 `notify` の `kind` は、済んだもの（`done`）、対応が要るもの（`wait`）、LLM が本人を呼んだもの（`help`）。端末は `kind` ごとに目立たせ方を変える。`session_id` は通知をまとめる単位で、同じ値、同じ `kind` の通知は上書きされ、`done` が届くと同じ値の `wait` が消える（`help` は消えない）。
 

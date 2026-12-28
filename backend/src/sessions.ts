@@ -77,7 +77,8 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
         .prepare(
           // ワークスペースの名前は、急いで送る出来事（本人が止めたとき）には付いてこない。そのときは前の名前を残す
           `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10
+           WHERE NOT EXISTS (SELECT 1 FROM ended_sessions WHERE session_id = ?1 AND ended_at >= ?10)
            ON CONFLICT(session_id) DO UPDATE SET
              machine = excluded.machine, agent = excluded.agent,
              workspace = COALESCE(excluded.workspace, sessions.workspace), name = excluded.name,
@@ -88,6 +89,17 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
            RETURNING session_id`,
         )
         .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at),
+    )
+  }
+  if (state === null) {
+    // 終わった時刻を残す。行を消すと、どこまで反映したかも消えるので、終わりより前の出来事が遅れて届くと行が作り直される
+    writes.push(
+      db
+        .prepare(
+          `INSERT INTO ended_sessions (session_id, ended_at) VALUES (?1, ?2)
+           ON CONFLICT(session_id) DO UPDATE SET ended_at = MAX(ended_at, excluded.ended_at)`,
+        )
+        .bind(event.session_id, at),
     )
   }
 
@@ -149,3 +161,13 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
           })))
   return { state: applied ? state : null, applied, changed, ended }
 }
+
+/** 終わったセッションの記録を残す長さ。出来事が遅れて届くのは、長くても送信の期限（数秒）のあいだ */
+const ENDED_FOR_MS = 24 * 3600 * 1000
+
+/** 古くなった行を消す。出来事が届かなくなったセッションと、終わったセッションの記録 */
+export const sweep = (db: Database, now: number, staleAfterMs: number): Promise<unknown> =>
+  db.batch([
+    db.prepare('DELETE FROM sessions WHERE updated_at < ?').bind(now - staleAfterMs),
+    db.prepare('DELETE FROM ended_sessions WHERE ended_at < ?').bind(now - ENDED_FOR_MS),
+  ])

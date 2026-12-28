@@ -9,9 +9,6 @@ const WAITING = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dia
 /** Claude Code が、動いているセッションを書くディレクトリ */
 const sessionsDir = ({ home, env }) => join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'sessions')
 
-/** この入力を起こしたサブエージェントの ID。セッションの本体なら空文字。 */
-const actorOf = (input) => (typeof input?.agent_id === 'string' ? input.agent_id : '')
-
 /**
  * 確認待ちの目印に書く内容。
  * Notification フックの入力には、どのツールの許可かを示す項目が無いので、通知の文面から読む。
@@ -31,7 +28,7 @@ export function eventFor(input, waiting) {
       return WAITING.includes(input.notification_type) ? 'wait' : null
     case 'PostToolUseFailure':
       // 承認したツールが失敗で終わったときも、本人は答えている
-      return answered(waiting, actorOf(input), input.tool_name) ? 'resume' : null
+      return answered(waiting, input) ? 'resume' : null
     case 'Interrupt':
       // 本人が止めた。Stop は届かない
       return 'stop'
@@ -39,7 +36,7 @@ export function eventFor(input, waiting) {
       // API のエラーで手番が終わった。Stop は届かない
       return 'fail'
     default:
-      return commonEventFor(input, waiting, actorOf(input))
+      return commonEventFor(input, waiting)
   }
 }
 

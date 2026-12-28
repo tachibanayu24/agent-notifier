@@ -10,12 +10,12 @@ import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { buildEvent, loadConfig, readWaiting, workspaceTitle } from './lib.mjs'
+import { answeredIndex, buildEvent, loadConfig, readWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
 const CONFIG = process.env.CC_NOTIFIER_ENV || join(home, '.config/cc-notifier/env')
-// 確認待ちのセッションの目印。中身は、待っているサブエージェントとツール（lib.mjs の answered）。
+// 確認待ちのセッションの目印。中身は、待っているサブエージェントとツールの一覧（lib.mjs の answeredIndex）。
 // ツールが動くたびにバックエンドへ送らずに済ませるために手元に置く
 const WAITING = join(home, '.cache/cc-notifier/waiting')
 
@@ -42,7 +42,8 @@ async function main() {
   const input = agent.normalize ? agent.normalize(raw) : raw
   if (typeof input?.session_id !== 'string' || !/^[\w-]+$/.test(input.session_id)) return
   const marker = join(WAITING, input.session_id)
-  const event = agent.eventFor(input, readWaiting(marker))
+  const waiting = readWaiting(marker)
+  const event = agent.eventFor(input, waiting)
   if (!event) return
 
   const config = loadConfig(CONFIG)
@@ -52,9 +53,18 @@ async function main() {
   if (session === false) return
 
   if (event === 'wait') {
+    const added = agent.waitingFor(input)
+    const others = (waiting ?? []).filter((w) => w.actor !== added.actor || w.tool !== added.tool)
     mkdirSync(WAITING, { recursive: true })
-    writeFileSync(marker, JSON.stringify(agent.waitingFor(input)))
-  } else if (event !== 'resume') {
+    writeFileSync(marker, JSON.stringify([...others, added]))
+  } else if (event === 'resume') {
+    // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする
+    const rest = waiting.filter((_, i) => i !== answeredIndex(waiting, input))
+    if (rest.length > 0) {
+      writeFileSync(marker, JSON.stringify(rest))
+      return
+    }
+  } else {
     rmSync(marker, { force: true })
   }
   const marked = event === 'resume' ? modified(marker) : null

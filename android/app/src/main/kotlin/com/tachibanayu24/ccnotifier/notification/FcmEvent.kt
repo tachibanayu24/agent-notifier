@@ -112,18 +112,30 @@ sealed interface NotificationAction {
     data class Cancel(val key: NotificationKey, val notAfter: Long? = null) : NotificationAction
 }
 
-/** 受け取ったイベントに対して、通知をどう出し消しするかを決める */
-fun planNotifications(event: FcmEvent): List<NotificationAction> = when (event) {
-    is FcmEvent.Notify -> buildList {
-        // 完了したら、同じセッションの待機は用済み。呼び出しは、本人が見るまで残す
-        if (event.kind == NotifyKind.Done) add(cancelWait(event.sessionId, event.at))
-        addAll(event.ended.filter { it != event.sessionId }.map { cancelWait(it, event.at) })
-        add(NotificationAction.Show(event, notificationKey(event.sessionId, event.kind)))
+/**
+ * 受け取ったイベントに対して、通知をどう出し消しするかを決める。
+ * `lastAt` は、同じセッションで最後に反映した出来事の時刻。FCM は届く順を保証しないので、
+ * それより前に起きた出来事の知らせでは、そのセッションの通知を出しも消しもしない（答えたあとの確認待ちを出し直さない）
+ */
+fun planNotifications(event: FcmEvent, lastAt: Long? = null): List<NotificationAction> {
+    val (sessionId, at, ended) = when (event) {
+        is FcmEvent.Notify -> Triple(event.sessionId, event.at, event.ended)
+        is FcmEvent.Sync -> Triple(event.sessionId, event.at, event.ended)
     }
-    is FcmEvent.Sync -> buildList {
-        if (event.state != "waiting") add(cancelWait(event.sessionId, event.at))
+    val stale = at != null && lastAt != null && at < lastAt
+    return buildList {
         // 確認待ちのまま落ちたセッションの通知を残さない
-        addAll(event.ended.filter { it != event.sessionId }.map { cancelWait(it, event.at) })
+        addAll(ended.filter { it != sessionId }.map { cancelWait(it, at) })
+        if (stale) return@buildList
+        when (event) {
+            is FcmEvent.Notify -> {
+                // 完了したら、同じセッションの待機は用済み。呼び出しは、本人が見るまで残す
+                if (event.kind == NotifyKind.Done) add(cancelWait(sessionId, at))
+                add(NotificationAction.Show(event, notificationKey(sessionId, event.kind)))
+            }
+            // unchanged は、反映されなかった出来事に付いてきた、消えたセッションの知らせ
+            is FcmEvent.Sync -> if (event.state != "waiting" && event.state != "unchanged") add(cancelWait(sessionId, at))
+        }
     }
 }
 

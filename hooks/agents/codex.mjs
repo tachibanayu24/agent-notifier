@@ -6,14 +6,11 @@
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { closeSync, openSync, readSync } from 'node:fs'
-import { aliveTrackedSessionIds, commonEventFor, findAncestor, forget, readTail, remember, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, readTail, remember, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'request_user_input'
-
-/** この入力を起こしたサブエージェントの ID。セッションの本体なら空文字。サブエージェントも、親と同じ session_id で届く */
-const actorOf = (input) => (typeof input?.agent_id === 'string' ? input.agent_id : '')
 
 /** フックの入力が表す出来事の名前。送らないものは null。`waiting` は lib.mjs の commonEventFor と同じ。 */
 export function eventFor(input, waiting) {
@@ -26,7 +23,7 @@ export function eventFor(input, waiting) {
       // 本人が止めた。Stop は届かない
       return 'stop'
     default:
-      return commonEventFor(input, waiting, actorOf(input))
+      return commonEventFor(input, waiting)
   }
 }
 

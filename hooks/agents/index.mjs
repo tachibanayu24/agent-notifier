@@ -7,7 +7,8 @@
 //   command          エージェントのプロセスの名前
 //   sessionEnv       エージェントが、自分の起動したコマンドに渡す、セッションの ID の環境変数
 //   eventFor(input, waiting)   フックの入力が表す出来事の名前（start、prompt、wait、resume、stop、fail、end）。
-//                              送らないものは null。`waiting` は確認待ちの目印で、確認待ちでなければ null
+//                              送らないものは null。`waiting` は確認待ちの目印（`{actor, tool}` の配列）で、
+//                              確認待ちでなければ null
 //   waitingFor(input)          確認待ちの入力から作る目印 `{actor, tool}`。待っているサブエージェントの ID
 //                              （本体なら空文字、分からなければ null）と、ツールの名前（分からなければ空文字）
 //   messageFor(input, event)   通知の本文。確認待ちの理由、最後の発言、エラーの文面
@@ -21,6 +22,7 @@
 //
 // `input` は、フックが標準入力で受け取る JSON。session_id、cwd、hook_event_name の名前が違うエージェントは、
 // 定義に `normalize(input)` を足して、この 3 つの名前にそろえた入力を返す。
+// ツールの名前（tool_name）と、サブエージェントの ID（agent_id）も、あれば同じ名前にそろえる。
 // `where` は `{home, env}`。
 
 import { findAncestor } from '../lib.mjs'

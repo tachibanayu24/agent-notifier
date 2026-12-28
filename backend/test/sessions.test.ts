@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import type { HookEvent } from '../src/events.ts'
-import { applyEvent, type Database, type Statement } from '../src/sessions.ts'
+import { applyEvent, sweep, type Database, type Statement } from '../src/sessions.ts'
 
 /** D1 と同じ形で使える、メモリ上の SQLite。マイグレーションを順に当てる */
 function database(): Database & { rows(): { session_id: string; state: string; agent: string | null; workspace: string | null }[] } {
@@ -63,6 +63,29 @@ test('終わったセッションを、遅れて届いた再開で作り直さ�
   assert.equal((await applyEvent(db, event('a', 'resume', 20), 100)).applied, false)
   assert.equal((await applyEvent(db, event('a', 'resume', 40), 100)).applied, false)
   assert.deepEqual(db.rows(), [])
+})
+
+test('終わったセッションを、終わりより前に起きた出来事で作り直さない', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 10), 100)
+  await applyEvent(db, event('a', 'end', 30), 100)
+  for (const name of ['wait', 'stop', 'prompt', 'start'] as const) {
+    assert.equal((await applyEvent(db, event('a', name, 20), 100)).applied, false, name)
+  }
+  assert.deepEqual(db.rows(), [])
+  // 同じ ID で再開したセッション（終わりより後の出来事）は、作り直す
+  assert.equal((await applyEvent(db, event('a', 'start', 40), 100)).applied, true)
+  assert.deepEqual(states(db), { a: 'idle' })
+})
+
+test('終わったセッションの記録は、1 日たったら消す', async () => {
+  const db = database()
+  const DAY = 24 * 3600 * 1000
+  await applyEvent(db, event('a', 'end', 30), 100)
+  await sweep(db, 30 + DAY - 1, 7 * DAY)
+  assert.equal((await applyEvent(db, event('a', 'wait', 20), 100)).applied, false)
+  await sweep(db, 30 + DAY + 1, 7 * DAY)
+  assert.equal((await applyEvent(db, event('a', 'wait', 20), 100)).applied, true)
 })
 
 test('古い終了の出来事では、行を消さない', async () => {

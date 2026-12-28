@@ -4,7 +4,7 @@ import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp
 import { FcmInvalidTokenError, sendFcm, type FcmEnv, type FcmPriority } from './fcm'
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat'
 import type { Notification } from './notification'
-import { applyEvent, type SessionRow } from './sessions'
+import { applyEvent, sweep, type SessionRow } from './sessions'
 import { parseUsage, usageAlerts, withoutUnsent, type Alerted } from './usage'
 
 type Bindings = FcmEnv & { DB: D1Database; SHARED_SECRET: string }
@@ -56,6 +56,12 @@ async function push(env: Bindings, data: Record<string, string>, priority: FcmPr
   return sent
 }
 
+/** 1 通の data メッセージに入れる、消えたセッションの ID の数。ID は長くて 200 文字 */
+const ENDED_PER_MESSAGE = 12
+
+const chunks = <T>(items: T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size))
+
 /** 通知として出す。寝ている端末も起こす */
 const notify = (env: Bindings, notification: Notification & { at?: string; ended?: string }): Promise<number> =>
   push(env, { type: 'notify', ...notification }, 'high')
@@ -68,21 +74,26 @@ app.post('/v1/events', async (c) => {
 
   const machines = await db.prepare('SELECT COUNT(DISTINCT machine) AS n FROM sessions').first<{ n: number }>()
   const notification = applied ? notificationFor(event, machines?.n ?? 1) : null
-  // 一覧から消えたセッション。端末は、それらの確認待ちの通知を消す
-  const gone = ended.join(',')
+  // 一覧から消えたセッション。端末は、それらの確認待ちの通知を消す。
+  // FCM の data は全体で 4096 バイトまでなので、多いときは分けて送る
+  const [gone, ...more] = chunks(ended, ENDED_PER_MESSAGE).map((ids) => ids.join(','))
   const at = String(event.at ?? Date.now())
+  const sync = (ids: string | undefined) => ({
+    type: 'sync',
+    session_id: event.session_id,
+    state: applied ? (state ?? 'ended') : 'unchanged',
+    at,
+    ...(ids ? { ended: ids } : {}),
+  })
 
   let pushed = 0
   if (notification) {
     pushed = await notify(c.env, { ...notification, at, ...(gone ? { ended: gone } : {}) })
   } else if (changed) {
     // 通知は出さず、ウィジェットを更新させる。寝ている端末を起こすほどではないので通常の優先度
-    pushed = await push(
-      c.env,
-      { type: 'sync', session_id: event.session_id, state: state ?? 'ended', at, ...(gone ? { ended: gone } : {}) },
-      'normal',
-    )
+    pushed = await push(c.env, sync(gone), 'normal')
   }
+  for (const ids of more) await push(c.env, sync(ids), 'normal')
   return c.json({ ok: true, state, applied, notified: notification !== null, pushed })
 })
 
@@ -106,9 +117,7 @@ app.get('/v1/sessions', async (c) => {
     .prepare('SELECT session_id, machine, agent, workspace, name, cwd, url, state, since FROM sessions WHERE updated_at >= ?')
     .bind(now - STALE_AFTER_MS)
     .all<SessionRow>()
-  c.executionCtx.waitUntil(
-    db.prepare('DELETE FROM sessions WHERE updated_at < ?').bind(now - STALE_AFTER_MS).run().catch(() => {}),
-  )
+  c.executionCtx.waitUntil(sweep(db, now, STALE_AFTER_MS).catch(() => {}))
   return c.json({ now, sessions: orderSessions(rows.results ?? []) })
 })
 
@@ -116,25 +125,30 @@ app.post('/v1/usage', async (c) => {
   const accounts = parseUsage(await c.req.json().catch(() => null))
   if (!accounts) return c.json({ error: 'invalid usage' }, 400)
   const json = JSON.stringify(accounts)
-  // 内容が変わっていなければ書かない。D1 の書き込みを増やさないため
   const current = await c.env.DB.prepare('SELECT accounts, alerted FROM usage WHERE id = 1').first<{
     accounts: string
     alerted: string
   }>()
-  if (current?.accounts === json) return c.json({ ok: true, changed: false, notified: 0 })
   const now = Date.now()
   const before = current ? (JSON.parse(current.alerted) as Alerted) : {}
   const { alerts, alerted } = usageAlerts(before, accounts, now)
-  // 先に通知する。1 台にも送れなかった通知は、通知済みにしないで、次に数字が届いたときにもう一度送る
+  // 内容が変わっていなければ書かない。D1 の書き込みを増やさないため。
+  // 前に 1 台にも送れなかった通知があるときは、同じ内容でも、もう一度送る
+  if (current?.accounts === json && alerts.length === 0) return c.json({ ok: true, changed: false, notified: 0 })
+  // 先に通知する。1 台にも送れなかった通知は、通知済みにしない
   const unsent: Notification[] = []
   for (const alert of alerts) if ((await notify(c.env, alert)) === 0) unsent.push(alert)
-  await c.env.DB.prepare(
-    `INSERT INTO usage (id, accounts, alerted, updated_at) VALUES (1, ?1, ?2, ?3)
-     ON CONFLICT(id) DO UPDATE SET accounts = excluded.accounts, alerted = excluded.alerted, updated_at = excluded.updated_at`,
-  )
-    .bind(json, JSON.stringify(withoutUnsent(before, alerted, unsent)), now)
-    .run()
-  return c.json({ ok: true, changed: true, notified: alerts.length - unsent.length })
+  const next = JSON.stringify(withoutUnsent(before, alerted, unsent))
+  if (current?.accounts !== json || current.alerted !== next) {
+    await c.env.DB.prepare(
+      `INSERT INTO usage (id, accounts, alerted, updated_at) VALUES (1, ?1, ?2, ?3)
+       ON CONFLICT(id) DO UPDATE SET accounts = excluded.accounts, alerted = excluded.alerted,
+         updated_at = CASE WHEN usage.accounts = excluded.accounts THEN usage.updated_at ELSE excluded.updated_at END`,
+    )
+      .bind(json, next, now)
+      .run()
+  }
+  return c.json({ ok: true, changed: current?.accounts !== json, notified: alerts.length - unsent.length })
 })
 
 app.get('/v1/usage', async (c) => {

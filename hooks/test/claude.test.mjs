@@ -53,7 +53,7 @@ test('許可と質問の待ちだけを確認待ちとして送り、入力が�
   assert.equal(of('idle_prompt'), null)
 })
 
-const waiting = (tool = '', actor = null) => ({ actor, tool })
+const waiting = (tool = '', actor = null) => [{ actor, tool }]
 
 test('ツールの実行は、確認待ちのあとだけ再開として送る', () => {
   assert.equal(eventFor({ hook_event_name: 'PostToolUse', tool_name: 'Bash' }, waiting()), 'resume')
@@ -378,7 +378,7 @@ test('再開を送っているあいだに書き直された確認待ちの目�
     req.on('data', (chunk) => (body += chunk))
     req.on('end', () => {
       // 再開を受け取ってから答えるまでのあいだに、次の確認待ちが目印を書き直す
-      if (JSON.parse(body).event === 'resume') writeFileSync(marker, JSON.stringify({ actor: null, tool: 'Edit' }))
+      if (JSON.parse(body).event === 'resume') writeFileSync(marker, JSON.stringify([{ actor: null, tool: 'Edit' }]))
       setTimeout(() => res.end('{}'), 50)
     })
   })

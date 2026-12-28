@@ -41,7 +41,7 @@ test('フックの種類ごとに、送る出来事が決まる', () => {
 })
 
 test('承認したツールが動いたら、再開とする', () => {
-  const bash = { actor: '', tool: 'Bash' }
+  const bash = [{ actor: '', tool: 'Bash' }]
   assert.equal(of('PostToolUse', bash, { tool_name: 'Bash' }), 'resume')
   assert.equal(of('PostToolUse', bash, { tool_name: 'apply_patch' }), null)
   assert.equal(of('PostToolUse', null, { tool_name: 'Bash' }), null)
@@ -52,8 +52,8 @@ test('サブエージェントは親と同じセッションの ID で届くの�
   assert.deepEqual(waitingFor(permission), { actor: '', tool: 'Bash' })
   assert.deepEqual(waitingFor({ ...permission, agent_id: 'sub1' }), { actor: 'sub1', tool: 'Bash' })
   // 親が許可を待っているあいだに、サブエージェントの同じ名前のツールが終わった
-  assert.equal(of('PostToolUse', waitingFor(permission), { tool_name: 'Bash', agent_id: 'sub1' }), null)
-  assert.equal(of('PostToolUse', waitingFor(permission), { tool_name: 'Bash' }), 'resume')
+  assert.equal(of('PostToolUse', [waitingFor(permission)], { tool_name: 'Bash', agent_id: 'sub1' }), null)
+  assert.equal(of('PostToolUse', [waitingFor(permission)], { tool_name: 'Bash' }), 'resume')
 })
 
 test('本人への質問は、質問のツールが動く前に確認待ちとし、答えたら再開とする', () => {
@@ -61,7 +61,7 @@ test('本人への質問は、質問のツールが動く前に確認待ちと�
   assert.equal(of('PreToolUse', null, ask), 'wait')
   assert.equal(of('PreToolUse', null, { tool_name: 'Bash' }), null)
   assert.equal(waitMessage(ask), 'どちらにしますか')
-  assert.equal(of('PostToolUse', waitingFor(ask), ask), 'resume')
+  assert.equal(of('PostToolUse', [waitingFor(ask)], ask), 'resume')
 })
 
 test('すぐ打ち切られるフックを見分ける', () => {
@@ -215,6 +215,22 @@ test('始まりから終わりまでを送り、動いているあいだだけ�
   assert.ok(received.every((b) => b.url === null))
   assert.ok(received.every((b) => b.agent === 'codex'))
   assert.ok(!existsSync(join(tmp, '.cache/cc-notifier/sessions/codex/s1.json')))
+})
+
+test('本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで再開としない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const bash = { ...base, tool_name: 'Bash', tool_input: {} }
+  await run([
+    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'a' },
+    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'b' },
+    { ...bash, hook_event_name: 'PostToolUse', agent_id: 'b' },
+  ])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait'])
+  assert.deepEqual(JSON.parse(readFileSync(join(tmp, '.cache/cc-notifier/waiting/s1'), 'utf8')), [{ actor: 'a', tool: 'Bash' }])
+  await run([{ ...bash, hook_event_name: 'PostToolUse', agent_id: 'a' }])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'resume'])
+  assert.ok(!existsSync(join(tmp, '.cache/cc-notifier/waiting/s1')))
 })
 
 test('codex exec は送らない', async (t) => {
