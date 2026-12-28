@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -301,6 +301,20 @@ test('答えを待たずに終わる質問は、本人の次の入力まで確�
   await run([{ ...base, hook_event_name: 'UserPromptSubmit' }, { ...base, hook_event_name: 'Stop' }])
   assert.deepEqual(received.map((b) => b.event), ['wait', 'prompt', 'stop'])
   assert.equal(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')), null)
+})
+
+test('質問のあとも作業を続けてから終わった手番は、最後の発言で確認待ちを送り直す', async (t) => {
+  // モデルは、答えを待たずに、仮定を置いて作業を続けることがある。終わったことが伝わらないと、完了に気づけない
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const dir = join(tmp, '.cache/cc-notifier/waiting/s1')
+  await run([{ ...base, hook_event_name: 'PreToolUse', tool_name: 'request_user_input_async', tool_input: { questions: [{ title: 'どの DB にしますか' }] } }])
+  // 質問を 1 分前に出したことにする（待ちができた時刻は、ファイルの名前にある）
+  const [file] = readdirSync(dir)
+  renameSync(join(dir, file), join(dir, `${Date.now() - 60_000}-1.json`))
+  await run([{ ...base, hook_event_name: 'Stop', last_assistant_message: 'A と仮定して終えました' }])
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'どの DB にしますか'], ['wait', 'A と仮定して終えました']])
+  assert.equal(readWaiting(dir).length, 1)
 })
 
 test('答えを待たずに終わる質問のあとに本人が止めたら、確認待ちを解除する', async (t) => {

@@ -154,17 +154,14 @@ export function takeWaiting(dir, waiting, input) {
 export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
 
 /**
- * 手番が終わったときに、確認待ちを片付ける。本人の次の入力まで続く待ち（`untilPrompt`）が残っていれば true。
- * 残っているあいだは、手番の終わりを送らない（端末が確認待ちの通知を消してしまう）。
+ * 手番が終わったときに、確認待ちを片付ける。本人の次の入力まで続く待ち（`untilPrompt`）は残して、古い順に返す。
+ * 返す要素の `at` は、その待ちができた時刻（ミリ秒）。
  */
 export function clearWaitingAtStop(dir, waiting) {
   const kept = (waiting ?? []).filter((w) => w.untilPrompt && w.file !== null)
-  if (kept.length === 0) {
-    clearWaiting(dir)
-    return false
-  }
-  for (const w of waiting) if (!kept.includes(w)) rmSync(join(dir, w.file), { force: true })
-  return true
+  if (kept.length === 0) clearWaiting(dir)
+  else for (const w of waiting) if (!kept.includes(w)) rmSync(join(dir, w.file), { force: true })
+  return kept.map((w) => ({ ...w, at: Number(w.file.split('-')[0]) }))
 }
 
 /** 会話記録の末尾。読めなければ null。 */

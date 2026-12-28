@@ -24,6 +24,9 @@ async function readStdin() {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+/** 質問を出してからこの長さ（ミリ秒）のうちに終わった手番は、質問を出して終わっただけとみなす */
+const STILL_ASKING_MS = 30_000
+
 /** フックが始まってから終わるまでの長さの上限（ミリ秒）。エージェントは、登録された期限（10 秒）でフックを打ち切る */
 const BUDGET_MS = 9000
 
@@ -98,8 +101,16 @@ async function main() {
       restore = answered
     }
   } else if ((event === 'stop' || event === 'fail') && !stoppedByUser(input)) {
-    // 本人の次の入力まで続く確認待ち（答えを待たずに終わる質問）があるあいだは、手番の終わりを送らない
-    if (clearWaitingAtStop(marker, waiting)) return
+    // 本人の次の入力まで続く確認待ち（答えを待たずに終わる質問）があるあいだは、手番が終わっても確認待ちのままにする
+    // （手番の終わりを送ると、端末が確認待ちの通知を消す）
+    const asked = clearWaitingAtStop(marker, waiting).at(-1)
+    if (asked) {
+      // 質問のすぐあとに終わった手番は、質問の通知が出たばかりなので、何も送らない。
+      // 質問のあとも作業を続けてから終わった手番は、終わったことが分かるように、最後の発言を本文にして確認待ちを送り直す
+      if (at - asked.at < STILL_ASKING_MS) return
+      sent = 'wait'
+      message = message || asked.message
+    }
   } else {
     clearWaiting(marker)
   }
