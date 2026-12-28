@@ -51,6 +51,9 @@ internal object SessionStateSerializer : KSerializer<SessionState> {
     override fun deserialize(decoder: Decoder): SessionState = SessionState.fromWire(decoder.decodeString())
 }
 
+/** 開いてよい URL。https だけを通す。通知や一覧から、ほかのアプリの画面や端末の中のファイルを開かせない */
+fun httpsUrl(url: String?): String? = url?.takeIf { it.startsWith("https://") && it.none(Char::isWhitespace) }
+
 object SessionsJson {
     val codec = Json { ignoreUnknownKeys = true }
 

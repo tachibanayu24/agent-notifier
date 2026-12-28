@@ -2,6 +2,7 @@ package com.tachibanayu24.ccnotifier.widget
 
 import com.tachibanayu24.ccnotifier.data.SessionState
 import com.tachibanayu24.ccnotifier.data.SessionsResponse
+import com.tachibanayu24.ccnotifier.data.httpsUrl
 import kotlinx.serialization.Serializable
 
 /** ウィジェットに保存する内容。同期した時点で文言まで決めておく */
@@ -56,7 +57,7 @@ fun buildWidgetRows(res: SessionsResponse): List<WidgetRow> {
             name = s.name?.takeIf { it.isNotBlank() },
             machine = s.machine.takeIf { showMachine },
             elapsed = formatElapsed(res.now - s.since),
-            url = s.url?.takeIf { it.isNotBlank() },
+            url = httpsUrl(s.url),
         )
     }
 }

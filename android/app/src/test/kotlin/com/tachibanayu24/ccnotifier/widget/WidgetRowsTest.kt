@@ -87,6 +87,14 @@ class WidgetRowsTest {
     }
 
     @Test
+    fun onlyHttpsUrlIsKept() {
+        val rows = buildWidgetRows(
+            SessionsResponse(now = 0, sessions = listOf(session("a", url = "intent://x"), session("b", url = ""), session("c", url = null))),
+        )
+        assertEquals(listOf(null, null, null), rows.map { it.url })
+    }
+
+    @Test
     fun titleFallsBackToLastDirOfCwd() {
         val row = buildWidgetRows(
             SessionsResponse(now = 0, sessions = listOf(session(workspace = null, cwd = "/Users/x/factory/"))),

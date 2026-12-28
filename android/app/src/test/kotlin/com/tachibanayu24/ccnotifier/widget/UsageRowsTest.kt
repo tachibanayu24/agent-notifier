@@ -99,4 +99,18 @@ class UsageRowsTest {
         assertEquals("codex", res.accounts.single().name)
         assertEquals("62,274", res.accounts.single().extras.single().value)
     }
+
+    @Test
+    fun cautionShowsTheNoticeOrHowOldTheNumbersAre() {
+        val minute = 60_000L
+        assertNull(usageCaution(null, null, now))
+        assertNull(usageCaution(null, now - 29 * minute, now))
+        assertEquals("30m ago", usageCaution(null, now - 30 * minute, now))
+        assertEquals("1d ago", usageCaution(null, now - 30 * hour, now))
+        assertEquals("last-known numbers", usageCaution("last-known numbers", now, now))
+        val parsed = UsageJson.parse(
+            """{"now": $now, "accounts": [{"name": "codex", "windows": [], "notice": "paused", "updated_at": ${now - hour}}]}""",
+        )
+        assertEquals("paused", buildUsageRows(parsed).single().caution)
+    }
 }

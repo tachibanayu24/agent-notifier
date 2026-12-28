@@ -9,10 +9,10 @@ const TAIL_BYTES = 4_000_000
 
 /**
  * どのエージェントでも同じ名前で届くフックが表す出来事の名前。送らないものは null。
- * `waiting` は、確認待ちの目印の中身（許可を待っているツールの名前、分からなければ空文字）。
- * 確認待ちでなければ null。
+ * `waiting` は確認待ちの目印（`{actor, tool}`）で、確認待ちでなければ null。
+ * `actor` は、この入力を起こしたサブエージェントの ID。セッションの本体なら空文字。
  */
-export function commonEventFor(input, waiting) {
+export function commonEventFor(input, waiting, actor = '') {
   switch (input?.hook_event_name) {
     case 'SessionStart':
       // 圧縮のあとの再開は手番の途中なので、新しいセッションとして扱わない
@@ -20,16 +20,41 @@ export function commonEventFor(input, waiting) {
     case 'UserPromptSubmit':
       return 'prompt'
     case 'PostToolUse':
-      // 確認待ちのあとに、待っていたツールが動いたら、本人が答えたということ。
-      // 並列のツールやサブエージェントのツールが終わっただけのときは、まだ待っている
-      if (waiting === null) return null
-      return waiting === '' || waiting === input.tool_name ? 'resume' : null
+      return answered(waiting, actor, input.tool_name) ? 'resume' : null
     case 'Stop':
       return 'stop'
     case 'SessionEnd':
       return 'end'
     default:
       return null
+  }
+}
+
+/**
+ * 確認待ちのあとに、待っていたツールが動いたか。動いたら、本人が答えたということ。
+ * 並列のツールや、ほかのサブエージェントのツールが終わっただけのときは、まだ待っている。
+ * 目印に入っているのは分かったことだけで、誰が待っているか分からなければ `actor` が null、
+ * どのツールか分からなければ `tool` が空文字。分からないものは比べない。
+ */
+export function answered(waiting, actor, tool) {
+  if (waiting === null) return false
+  if (waiting.actor !== null && waiting.actor !== actor) return false
+  return waiting.tool === '' || waiting.tool === tool
+}
+
+/** 確認待ちの目印を読む。無ければ null。 */
+export function readWaiting(path) {
+  let text
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
+  try {
+    const { actor, tool } = JSON.parse(text)
+    return { actor: typeof actor === 'string' ? actor : null, tool: typeof tool === 'string' ? tool : '' }
+  } catch {
+    return { actor: null, tool: '' }
   }
 }
 
@@ -122,8 +147,9 @@ export function aliveTrackedSessionIds(dir, processStarts) {
   let names
   try {
     names = readdirSync(dir).filter((f) => f.endsWith('.json'))
-  } catch {
-    return []
+  } catch (e) {
+    // まだ 1 つも書いていなければ、動いているセッションは無い。読めないだけのときは、分からないとする
+    return e.code === 'ENOENT' ? [] : null
   }
   if (names.length === 0) return []
   const alive = aliveSessionIds(dir, processStarts)
@@ -233,6 +259,9 @@ export function loadConfig(path) {
 
 const machineName = (config) => config.CC_NOTIFIER_MACHINE || hostname().split('.')[0]
 
+/** 通知の本文にする文字列の長さの上限。バックエンドでも切るが、長い発言をそのまま送らない */
+const MESSAGE_LIMIT = 1000
+
 /**
  * 本人を呼ぶときにバックエンドへ送る内容。
  * `agent` は呼んだエージェント（agents/index.mjs の callingAgent）。エージェントの外から呼んだときは null。
@@ -245,25 +274,28 @@ export function buildHelp(message, { agent, env, config, cwd, workspace }) {
     workspace,
     session_id: (agent && env[agent.sessionEnv]) || null,
     url: agent?.url(env) ?? null,
-    message,
+    message: message.slice(0, MESSAGE_LIMIT),
   }
 }
 
 /**
- * バックエンドへ送る内容。`name` はセッションの名前、`message` は確認待ちの本文、
+ * バックエンドへ送る内容。
+ * `at` は出来事が起きた時刻（ミリ秒）、`name` はセッションの名前、`message` は通知の本文、
  * `seconds` は手番にかかった秒数で、手番の終わりにだけ使う。
+ * `alive` は、エージェントごとの、生きているセッションの ID。
  */
-export function buildEvent(event, input, { agent, env, config, name, workspace, alive, message, seconds }) {
+export function buildEvent(event, input, { agent, at, env, config, name, workspace, alive, message, seconds }) {
   return {
     machine: machineName(config),
     agent: agent.id,
     session_id: input.session_id,
     event,
+    at,
     cwd: input.cwd || env.PWD || '/',
     workspace,
     name: name || null,
     url: agent.url(env),
-    message: (event === 'stop' ? input.last_assistant_message : message) || null,
+    message: (typeof message === 'string' && message.slice(0, MESSAGE_LIMIT)) || null,
     turn_seconds: event === 'stop' ? seconds : null,
     alive,
   }

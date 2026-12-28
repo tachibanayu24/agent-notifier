@@ -6,15 +6,22 @@
 //   id               出来事に付けて送る名前。アプリはこれで表示を選ぶ
 //   command          エージェントのプロセスの名前
 //   sessionEnv       エージェントが、自分の起動したコマンドに渡す、セッションの ID の環境変数
-//   eventFor(input, waiting)   フックの入力が表す出来事の名前。送らないものは null
-//   waitingTool(input)         確認待ちの入力から読んだ、許可を待っているツールの名前。分からなければ空文字
-//   waitMessage(input)         確認待ちの通知の本文
-//   turnSeconds(input, now)    手番にかかった秒数。分からなければ null
-//   url(env)                   スマホでこのセッションを開く URL。無ければ null
-//   open(input, event, home)   送ってよいセッションなら `{name}`（セッションの名前。無ければ null）、
+//   eventFor(input, waiting)   フックの入力が表す出来事の名前（start、prompt、wait、resume、stop、fail、end）。
+//                              送らないものは null。`waiting` は確認待ちの目印で、確認待ちでなければ null
+//   waitingFor(input)          確認待ちの入力から作る目印 `{actor, tool}`。待っているサブエージェントの ID
+//                              （本体なら空文字、分からなければ null）と、ツールの名前（分からなければ空文字）
+//   messageFor(input, event)   通知の本文。確認待ちの理由、最後の発言、エラーの文面
+//   turnSeconds(input, now)    手番にかかった秒数。分からなければ null。本人が止めた手番は 0
+//   url(env)                   スマホでこのセッションを開く URL（https）。無ければ null
+//   hurried(input)             エージェントがすぐ打ち切るフックか。true なら、cmux に聞かずに短い期限で送る
+//   open(input, event, where)  送ってよいセッションなら `{name}`（セッションの名前。無ければ null）、
 //                              人が向き合っていないセッションなら false。
 //                              動いているセッションの一覧を残さないエージェントは、ここで書き残す
-//   aliveSessionIds(home)      このマシンで生きているセッションの ID。分からなければ null
+//   aliveSessionIds(where)     このマシンで生きているセッションの ID。分からなければ null
+//
+// `input` は、フックが標準入力で受け取る JSON。session_id、cwd、hook_event_name の名前が違うエージェントは、
+// 定義に `normalize(input)` を足して、この 3 つの名前にそろえた入力を返す。
+// `where` は `{home, env}`。
 
 import { findAncestor } from '../lib.mjs'
 import { claude } from './claude.mjs'
@@ -24,10 +31,17 @@ export const AGENTS = { claude, codex }
 
 const list = Object.values(AGENTS)
 
-/** このマシンで生きている、すべてのエージェントのセッション。どれかが分からなければ null。 */
-export function aliveSessionIds(home) {
-  const ids = list.map((agent) => agent.aliveSessionIds(home))
-  return ids.every(Boolean) ? ids.flat() : null
+/**
+ * このマシンで生きているセッションの ID を、エージェントごとに分けたもの。
+ * 一覧が分からないエージェントは入れない。バックエンドは、入っているエージェントの行だけを一覧と突き合わせて消す。
+ */
+export function aliveSessionIds(where) {
+  const alive = {}
+  for (const agent of list) {
+    const ids = agent.aliveSessionIds(where)
+    if (ids) alive[agent.id] = ids
+  }
+  return alive
 }
 
 /**

@@ -91,7 +91,7 @@ test('理由を付けて呼ぶと、バックエンドへ送り、届いた台�
   configure(url)
   const got = await run(['help', '本番の', 'DB に書く許可が要ります'], { CLAUDE_CODE_SESSION_ID: 's1' })
   assert.equal(got.code, 0, got.stderr)
-  assert.match(got.stdout, /本人に通知しました（1 台）/)
+  assert.match(got.stdout, /通知を送りました（1 台）/)
   assert.deepEqual(received, [
     {
       path: '/v1/help',
@@ -139,12 +139,12 @@ test('届かなかったときは、送っていないと言って失敗する',
   assert.match(got.stderr, /401/)
 })
 
-test('受け取る端末が無いときは失敗する', async (t) => {
+test('1 台にも送れなかったときは失敗する', async (t) => {
   const { url } = await backend(t, { pushed: 0 })
   configure(url)
   const got = await run(['help', '理由'])
   assert.equal(got.code, 1)
-  assert.match(got.stderr, /端末がありません/)
+  assert.match(got.stderr, /1 台にも送れませんでした/)
 })
 
 test('共有シークレットを出力しない', async (t) => {

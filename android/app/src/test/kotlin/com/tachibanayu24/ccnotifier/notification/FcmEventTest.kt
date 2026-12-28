@@ -165,4 +165,54 @@ class FcmEventTest {
         assertEquals(listOf(NotifyKind.Wait), emptyGroups(active))
         assertEquals(emptyList<NotifyKind>(), emptyGroups(emptyList()))
     }
+
+    @Test
+    fun onlyHttpsUrlIsOpened() {
+        val data = mapOf("type" to "notify", "kind" to "done", "title" to "t", "body" to "b", "session_id" to "s1")
+        for (url in listOf("http://example.test/", "intent://x#Intent;end", "file:///sdcard/x", "https://a b")) {
+            assertNull(url, (FcmEvent.parse(data + ("url" to url)) as FcmEvent.Notify).url)
+        }
+        assertEquals("https://claude.ai/code/session_1", (FcmEvent.parse(data + ("url" to "https://claude.ai/code/session_1")) as FcmEvent.Notify).url)
+    }
+
+    @Test
+    fun parsesTimeAndEndedSessions() {
+        val sync = FcmEvent.parse(mapOf("type" to "sync", "session_id" to "s1", "state" to "idle", "at" to "1700", "ended" to "a,b")) as FcmEvent.Sync
+        assertEquals(1700L, sync.at)
+        assertEquals(listOf("a", "b"), sync.ended)
+        val bare = FcmEvent.parse(mapOf("type" to "sync", "session_id" to "s1", "state" to "idle")) as FcmEvent.Sync
+        assertNull(bare.at)
+        assertEquals(emptyList<String>(), bare.ended)
+    }
+
+    @Test
+    fun cancelCarriesTheTimeSoThatALateMessageDoesNotClearANewerWait() {
+        // 承認のあとの再開（通常の優先度で遅れる）が、次の確認待ちより後に届いても、その確認待ちを消さないように時刻を渡す
+        assertEquals(
+            listOf(NotificationAction.Cancel(notificationKey("s1", NotifyKind.Wait), notAfter = 1700L)),
+            planNotifications(FcmEvent.Sync("s1", "working", at = 1700L)),
+        )
+        val done = FcmEvent.Notify(NotifyKind.Done, "t", "b", null, "s1", at = 1800L)
+        assertEquals(NotificationAction.Cancel(notificationKey("s1", NotifyKind.Wait), notAfter = 1800L), planNotifications(done).first())
+    }
+
+    @Test
+    fun endedSessionsLoseTheirWaitNotification() {
+        assertEquals(
+            listOf(
+                NotificationAction.Cancel(notificationKey("s1", NotifyKind.Wait), notAfter = 5L),
+                NotificationAction.Cancel(notificationKey("dead", NotifyKind.Wait), notAfter = 5L),
+            ),
+            planNotifications(FcmEvent.Sync("s1", "idle", at = 5L, ended = listOf("dead", "s1"))),
+        )
+        // 確認待ちの通知に付いてきたときも、落ちたセッションの通知を消してから出す
+        val wait = FcmEvent.Notify(NotifyKind.Wait, "t", "b", null, "s1", at = 5L, ended = listOf("dead"))
+        assertEquals(
+            listOf(
+                NotificationAction.Cancel(notificationKey("dead", NotifyKind.Wait), notAfter = 5L),
+                NotificationAction.Show(wait, notificationKey("s1", NotifyKind.Wait)),
+            ),
+            planNotifications(wait),
+        )
+    }
 }

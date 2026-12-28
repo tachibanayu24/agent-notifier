@@ -43,8 +43,8 @@ async function main() {
   }
   if (!res.ok) fail(`バックエンドが ${res.status} を返しました。通知は送っていません`)
   const { pushed } = await res.json()
-  if (!pushed) fail('通知を受け取る端末がありません')
-  console.log(`本人に通知しました（${pushed} 台）`)
+  if (!pushed) fail('1 台にも送れませんでした（端末が登録されていないか、FCM への送信に失敗しました）')
+  console.log(`通知を送りました（${pushed} 台）`)
 }
 
 main()

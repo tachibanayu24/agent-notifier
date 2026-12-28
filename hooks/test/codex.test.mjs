@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { eventFor, isHeadless, permissionMessage, turnSeconds } from '../agents/codex.mjs'
+import { codex, eventFor, isHeadless, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
 import { aliveTrackedSessionIds, findAncestor, remember } from '../lib.mjs'
 
@@ -18,7 +18,7 @@ beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'cc-notifier-codex-'))
 })
 
-const meta = (source = 'cli') => ({ type: 'session_meta', payload: { id: 's1', source } })
+const meta = (source = 'cli', originator = 'codex-tui') => ({ type: 'session_meta', payload: { id: 's1', source, originator } })
 const started = (turn_id, secondsAgo) => ({
   type: 'event_msg', payload: { type: 'task_started', turn_id, started_at: NOW / 1000 - secondsAgo },
 })
@@ -41,16 +41,41 @@ test('フックの種類ごとに、送る出来事が決まる', () => {
 })
 
 test('承認したツールが動いたら、再開とする', () => {
-  assert.equal(of('PostToolUse', 'Bash', { tool_name: 'Bash' }), 'resume')
-  assert.equal(of('PostToolUse', 'Bash', { tool_name: 'apply_patch' }), null)
+  const bash = { actor: '', tool: 'Bash' }
+  assert.equal(of('PostToolUse', bash, { tool_name: 'Bash' }), 'resume')
+  assert.equal(of('PostToolUse', bash, { tool_name: 'apply_patch' }), null)
   assert.equal(of('PostToolUse', null, { tool_name: 'Bash' }), null)
 })
 
-test('確認待ちの本文は、求めている理由、コマンド、ツールの名前の順に選ぶ', () => {
-  assert.equal(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'touch a', description: '作ってよいですか' } }), '作ってよいですか')
-  assert.equal(permissionMessage({ tool_name: 'Bash', tool_input: { command: 'touch a' } }), 'touch a')
-  assert.equal(permissionMessage({ tool_name: 'mcp__x__y', tool_input: {} }), 'mcp__x__y')
-  assert.equal(permissionMessage({}), null)
+test('サブエージェントは親と同じセッションの ID で届くので、誰のツールかを見分ける', () => {
+  const permission = { hook_event_name: 'PermissionRequest', tool_name: 'Bash' }
+  assert.deepEqual(waitingFor(permission), { actor: '', tool: 'Bash' })
+  assert.deepEqual(waitingFor({ ...permission, agent_id: 'sub1' }), { actor: 'sub1', tool: 'Bash' })
+  // 親が許可を待っているあいだに、サブエージェントの同じ名前のツールが終わった
+  assert.equal(of('PostToolUse', waitingFor(permission), { tool_name: 'Bash', agent_id: 'sub1' }), null)
+  assert.equal(of('PostToolUse', waitingFor(permission), { tool_name: 'Bash' }), 'resume')
+})
+
+test('本人への質問は、質問のツールが動く前に確認待ちとし、答えたら再開とする', () => {
+  const ask = { tool_name: 'request_user_input', tool_input: { questions: [{ question: 'どちらにしますか' }] } }
+  assert.equal(of('PreToolUse', null, ask), 'wait')
+  assert.equal(of('PreToolUse', null, { tool_name: 'Bash' }), null)
+  assert.equal(waitMessage(ask), 'どちらにしますか')
+  assert.equal(of('PostToolUse', waitingFor(ask), ask), 'resume')
+})
+
+test('すぐ打ち切られるフックを見分ける', () => {
+  assert.equal(codex.hurried({ hook_event_name: 'Interrupt' }), true)
+  assert.equal(codex.hurried({ hook_event_name: 'SessionEnd' }), true)
+  assert.equal(codex.hurried({ hook_event_name: 'Stop' }), false)
+})
+
+test('確認待ちの本文は、求めている理由。無ければツールの名前で、コマンドは載せない', () => {
+  assert.equal(waitMessage({ tool_name: 'Bash', tool_input: { command: 'touch a', description: '作ってよいですか' } }), '作ってよいですか')
+  // コマンドには、トークンなどが入っていることがある
+  assert.equal(waitMessage({ tool_name: 'Bash', tool_input: { command: 'curl -H "Authorization: Bearer secret" https://example.test' } }), 'Bash')
+  assert.equal(waitMessage({ tool_name: 'mcp__x__y', tool_input: {} }), 'mcp__x__y')
+  assert.equal(waitMessage({}), null)
 })
 
 test('手番の長さは、同じ手番の始まりから数える', () => {
@@ -67,8 +92,12 @@ test('本人が止めた手番は、長くても通知しない', () => {
 })
 
 test('codex exec を、人が向き合っていないセッションとして見分ける', () => {
-  assert.equal(isHeadless(transcript(meta('exec'))), true)
+  assert.equal(isHeadless(transcript(meta('exec', 'codex_exec'))), true)
   assert.equal(isHeadless(transcript(meta('cli'))), false)
+  assert.equal(isHeadless(transcript(meta('vscode'))), false)
+  // codex exec のサブエージェントの記録は、source がサブエージェントの情報になる
+  assert.equal(isHeadless(transcript(meta({ subagent: { thread_spawn: {} } }, 'codex_exec'))), true)
+  assert.equal(isHeadless(transcript(meta({ subagent: { thread_spawn: {} } }))), false)
   assert.equal(isHeadless(null), false)
 })
 
@@ -97,11 +126,20 @@ test('生きているセッションだけを返し、落ちたセッション�
   assert.deepEqual(readdirSync(dir), ['live.json'])
 })
 
-test('どれかのエージェントの一覧が読めなければ、生きているセッションは分からないとする', () => {
-  // Claude Code のセッションのディレクトリが無い
-  assert.equal(aliveSessionIds(tmp), null)
+test('生きているセッションはエージェントごとに分け、一覧が分からないエージェントは入れない', () => {
+  const where = { home: tmp, env: {} }
+  // Claude Code を使っていないマシンでも、Codex の一覧は送る
+  assert.deepEqual(aliveSessionIds(where), { codex: [] })
   mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
-  assert.deepEqual(aliveSessionIds(tmp), [])
+  assert.deepEqual(aliveSessionIds(where), { claude: [], codex: [] })
+  remember(join(tmp, '.cache/cc-notifier/sessions/codex'), 'x1', { pid: process.pid, procStart: '' })
+  assert.deepEqual(aliveSessionIds(where), { claude: [], codex: ['x1'] })
+})
+
+test('書き残したセッションのディレクトリが読めないときは、分からないとする', () => {
+  const file = join(tmp, 'not-a-directory')
+  writeFileSync(file, '')
+  assert.equal(aliveTrackedSessionIds(file), null)
 })
 
 // ---- 実際にフックを動かす ----
@@ -157,8 +195,9 @@ test('始まりから終わりまでを送り、動いているあいだだけ�
   ], { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X' })
   assert.equal(code, 0)
   assert.deepEqual(received.map((b) => b.event), ['start', 'prompt', 'wait', 'resume', 'stop', 'end'])
-  assert.deepEqual(received.map((b) => b.alive), [['s1'], ['s1'], ['s1'], ['s1'], ['s1'], []])
-  assert.equal(received[2].message, 'touch a')
+  assert.deepEqual(received.map((b) => b.alive.codex), [['s1'], ['s1'], ['s1'], ['s1'], ['s1'], []])
+  assert.equal(received[2].message, 'Bash')
+  assert.ok(received.every((b, i) => i === 0 || b.at >= received[i - 1].at))
   assert.equal(received[4].message, '終わりました')
   // 起動した側の Claude Code のセッションを開かせない
   assert.ok(received.every((b) => b.url === null))
@@ -168,7 +207,7 @@ test('始まりから終わりまでを送り、動いているあいだだけ�
 
 test('codex exec は送らない', async (t) => {
   const { received, run } = await setup(t)
-  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta('exec')) }
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta('exec', 'codex_exec')) }
   assert.equal(await run([{ ...base, hook_event_name: 'SessionStart' }, { ...base, hook_event_name: 'Stop' }]), 0)
   assert.equal(received.length, 0)
 })
@@ -184,5 +223,5 @@ test('Claude Code の出来事にも、動いている Codex のセッション�
     child.on('close', resolve)
     child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'c1', cwd: '/x' }))
   })
-  assert.deepEqual(received.at(-1).alive, ['s1'])
+  assert.deepEqual(received.at(-1).alive, { claude: [], codex: ['s1'] })
 })

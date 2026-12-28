@@ -36,9 +36,9 @@ class WidgetSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val client = BackendClientHolder.ensure(ctx) ?: return Result.success()
         val now = System.currentTimeMillis()
 
-        // 置かれていないウィジェットの分は取りに行かない
-        if (sessionIds.isNotEmpty()) {
-            val sessions = client.listSessions().getOrElse { return Result.retry() }
+        // 置かれていないウィジェットの分は取りに行かない。片方が取れなくても、取れたほうは描く
+        var failed = false
+        if (sessionIds.isNotEmpty()) client.listSessions().onFailure { failed = true }.onSuccess { sessions ->
             val json = SessionsJson.codec.encodeToString(
                 WidgetState.serializer(),
                 WidgetState(rows = buildWidgetRows(sessions), lastSyncMs = now),
@@ -46,8 +46,7 @@ class WidgetSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
             sessionIds.forEach { id -> updateAppWidgetState(ctx, id) { it[STATE_JSON_KEY] = json } }
             CcNotifierWidget().updateAll(ctx)
         }
-        if (usageIds.isNotEmpty()) {
-            val usage = client.getUsage().getOrElse { return Result.retry() }
+        if (usageIds.isNotEmpty()) client.getUsage().onFailure { failed = true }.onSuccess { usage ->
             val json = SessionsJson.codec.encodeToString(
                 UsageState.serializer(),
                 UsageState(accounts = buildUsageRows(usage), lastSyncMs = now),
@@ -55,7 +54,7 @@ class WidgetSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
             usageIds.forEach { id -> updateAppWidgetState(ctx, id) { it[USAGE_JSON_KEY] = json } }
             UsageWidget().updateAll(ctx)
         }
-        return Result.success()
+        return if (failed) Result.retry() else Result.success()
     }
 
     companion object {

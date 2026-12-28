@@ -236,6 +236,7 @@ private fun AccountBlock(account: UsageAccountRow) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text = account.title, style = mono(Ink, 14, bold = true))
             account.plan?.let { Text(text = it, style = mono(Purple, 12)) }
+            account.caution?.let { Text(text = "⚠ $it", maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono(WaitingColor, 11)) }
         }
         account.windows.forEach { WindowBlock(it) }
     }

@@ -1,5 +1,7 @@
 package com.tachibanayu24.ccnotifier.notification
 
+import com.tachibanayu24.ccnotifier.data.httpsUrl
+
 /** FCM の data メッセージを解釈した結果。Android に依存しない */
 sealed interface FcmEvent {
     data class Notify(
@@ -11,17 +13,25 @@ sealed interface FcmEvent {
         val sessionId: String,
         /** 通知のもとになったセッションのエージェント。セッションの通知でなければ null */
         val agent: String? = null,
+        /** もとになった出来事が起きた時刻（ミリ秒）。セッションの通知でなければ null */
+        val at: Long? = null,
+        /** この出来事で一覧から消えた、ほかのセッション */
+        val ended: List<String> = emptyList(),
     ) : FcmEvent
 
     data class Sync(
         val sessionId: String,
         /** working / waiting / idle / ended */
         val state: String,
+        val at: Long? = null,
+        val ended: List<String> = emptyList(),
     ) : FcmEvent
 
     companion object {
         fun parse(data: Map<String, String>): FcmEvent? {
             val sessionId = data["session_id"].orEmpty()
+            val at = data["at"]?.toLongOrNull()
+            val ended = data["ended"].orEmpty().split(',').filter { it.isNotBlank() }
             return when (data["type"]) {
                 "notify" -> {
                     val kind = NotifyKind.entries.firstOrNull { it.wire == data["kind"] } ?: return null
@@ -29,12 +39,14 @@ sealed interface FcmEvent {
                         kind = kind,
                         title = data["title"].orEmpty().ifBlank { "cc-notifier" },
                         body = data["body"].orEmpty(),
-                        url = data["url"]?.takeIf { it.isNotBlank() },
+                        url = httpsUrl(data["url"]),
                         sessionId = sessionId,
                         agent = data["agent"]?.takeIf { it.isNotBlank() },
+                        at = at,
+                        ended = ended,
                     )
                 }
-                "sync" -> Sync(sessionId = sessionId, state = data["state"].orEmpty())
+                "sync" -> Sync(sessionId = sessionId, state = data["state"].orEmpty(), at = at, ended = ended)
                 else -> null
             }
         }
@@ -92,17 +104,28 @@ fun notificationKey(sessionId: String, kind: NotifyKind): NotificationKey =
 
 sealed interface NotificationAction {
     data class Show(val event: FcmEvent.Notify, val key: NotificationKey) : NotificationAction
-    data class Cancel(val key: NotificationKey) : NotificationAction
+
+    /**
+     * 通知を消す。`notAfter` があるときは、それより後の出来事で出た通知は残す。
+     * FCM は届く順を保証しないので、遅れて届いた古い知らせで、新しい確認待ちを消さないため
+     */
+    data class Cancel(val key: NotificationKey, val notAfter: Long? = null) : NotificationAction
 }
 
 /** 受け取ったイベントに対して、通知をどう出し消しするかを決める */
 fun planNotifications(event: FcmEvent): List<NotificationAction> = when (event) {
     is FcmEvent.Notify -> buildList {
         // 完了したら、同じセッションの待機は用済み。呼び出しは、本人が見るまで残す
-        if (event.kind == NotifyKind.Done) add(NotificationAction.Cancel(notificationKey(event.sessionId, NotifyKind.Wait)))
+        if (event.kind == NotifyKind.Done) add(cancelWait(event.sessionId, event.at))
+        addAll(event.ended.filter { it != event.sessionId }.map { cancelWait(it, event.at) })
         add(NotificationAction.Show(event, notificationKey(event.sessionId, event.kind)))
     }
-    is FcmEvent.Sync ->
-        if (event.state == "waiting") emptyList()
-        else listOf(NotificationAction.Cancel(notificationKey(event.sessionId, NotifyKind.Wait)))
+    is FcmEvent.Sync -> buildList {
+        if (event.state != "waiting") add(cancelWait(event.sessionId, event.at))
+        // 確認待ちのまま落ちたセッションの通知を残さない
+        addAll(event.ended.filter { it != event.sessionId }.map { cancelWait(it, event.at) })
+    }
 }
+
+private fun cancelWait(sessionId: String, at: Long?) =
+    NotificationAction.Cancel(notificationKey(sessionId, NotifyKind.Wait), notAfter = at)

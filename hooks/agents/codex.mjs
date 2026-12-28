@@ -2,34 +2,48 @@
 //
 // Claude Code と違うところ。
 // - 確認待ちは、Notification ではなく PermissionRequest で届く
-// - 本人が手番を止めると、Stop ではなく Interrupt が届く
+// - 本人への質問には専用のフックが無いので、質問のツールが動く前の PreToolUse で拾う
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { closeSync, openSync, readSync } from 'node:fs'
 import { aliveTrackedSessionIds, commonEventFor, findAncestor, forget, readTail, remember, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
+/** 本人に質問するツール。答えるまで手番が止まる */
+const QUESTION_TOOL = 'request_user_input'
+
+/** この入力を起こしたサブエージェントの ID。セッションの本体なら空文字。サブエージェントも、親と同じ session_id で届く */
+const actorOf = (input) => (typeof input?.agent_id === 'string' ? input.agent_id : '')
 
 /** フックの入力が表す出来事の名前。送らないものは null。`waiting` は lib.mjs の commonEventFor と同じ。 */
 export function eventFor(input, waiting) {
   switch (input?.hook_event_name) {
     case 'PermissionRequest':
       return 'wait'
+    case 'PreToolUse':
+      return input.tool_name === QUESTION_TOOL ? 'wait' : null
     case 'Interrupt':
+      // 本人が止めた。Stop は届かない
       return 'stop'
     default:
-      return commonEventFor(input, waiting)
+      return commonEventFor(input, waiting, actorOf(input))
   }
 }
 
-/** 許可を待っているツールの名前。 */
-export const waitingTool = (input) => (typeof input?.tool_name === 'string' ? input.tool_name : '')
+/** 確認待ちの目印に書く内容。 */
+export const waitingFor = (input) => ({ actor: actorOf(input), tool: typeof input?.tool_name === 'string' ? input.tool_name : '' })
 
-/** 通知の本文にする、許可を求めている理由。無ければ、実行しようとしているコマンドかツールの名前。 */
-export function permissionMessage(input) {
-  const { description, command } = input?.tool_input ?? {}
-  return [description, command, input?.tool_name].find((v) => typeof v === 'string' && v.trim()) ?? null
+/**
+ * 確認待ちの通知の本文。許可では、求めている理由。無ければツールの名前。質問では、最初の質問。
+ * 実行しようとしているコマンドは、トークンなどを含むことがあるので本文にしない。
+ */
+export function waitMessage(input) {
+  const { description, questions } = input?.tool_input ?? {}
+  const question = Array.isArray(questions) ? questions[0]?.question : null
+  return [description, question, input?.tool_name].find((v) => typeof v === 'string' && v.trim()) ?? null
 }
+
+export const messageFor = (input, event) => (event === 'wait' ? waitMessage(input) : input.last_assistant_message)
 
 /**
  * この手番が始まった時刻（ミリ秒）。分からなければ null。
@@ -58,14 +72,18 @@ export function turnSeconds(input, now) {
   return started === null ? null : Math.max(0, Math.round((now - started) / 1000))
 }
 
-/** `codex exec` のような、人が向き合っていないセッションか。記録の 1 行目にある、起動のしかたで見分ける。 */
+/**
+ * `codex exec` のような、人が向き合っていないセッションか。記録の 1 行目にある、起動のしかたで見分ける。
+ * `codex exec` のサブエージェントの記録は、`source` がサブエージェントの情報になるので、`originator` も見る。
+ */
 export function isHeadless(transcriptPath) {
   try {
     const fd = openSync(transcriptPath, 'r')
     try {
       const buffer = Buffer.alloc(HEAD_BYTES)
       const text = buffer.toString('utf8', 0, readSync(fd, buffer, 0, HEAD_BYTES, 0))
-      return JSON.parse(text.split('\n', 1)[0]).payload?.source === 'exec'
+      const { source, originator } = JSON.parse(text.split('\n', 1)[0]).payload ?? {}
+      return source === 'exec' || originator === 'codex_exec'
     } finally {
       closeSync(fd)
     }
@@ -80,17 +98,19 @@ export const codex = {
   command: 'codex',
   sessionEnv: 'CODEX_SESSION_ID',
   eventFor,
-  waitingTool,
-  waitMessage: permissionMessage,
+  waitingFor,
+  messageFor,
   turnSeconds,
   // スマホから開ける先が無い
   url: () => null,
-  open(input, event, home) {
+  // Codex は、この 2 つのフックを長くても 3 秒で打ち切る
+  hurried: (input) => input.hook_event_name === 'Interrupt' || input.hook_event_name === 'SessionEnd',
+  open(input, event, { home }) {
     if (isHeadless(input.transcript_path)) return false
     const dir = trackedDir(home, codex.id)
     if (event === 'end') forget(dir, input.session_id)
     else remember(dir, input.session_id, findAncestor([codex.command]))
     return { name: null }
   },
-  aliveSessionIds: (home) => aliveTrackedSessionIds(trackedDir(home, codex.id)),
+  aliveSessionIds: ({ home }) => aliveTrackedSessionIds(trackedDir(home, codex.id)),
 }
