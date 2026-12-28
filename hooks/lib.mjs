@@ -1,7 +1,7 @@
 // どのエージェントにも共通の部品。エージェントごとに違うところは agents/ に置く。
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, join } from 'node:path'
 
@@ -24,12 +24,34 @@ export function commonEventFor(input, waiting) {
     case 'PostToolUse':
       return answered(waiting, input) ? 'resume' : null
     case 'Stop':
+    case 'Interrupt':
+      // 止められた手番では、Stop は届かない
       return 'stop'
     case 'SessionEnd':
       return 'end'
     default:
       return null
   }
+}
+
+/**
+ * 本人が止めた手番か。本人は画面を見ているので、完了を通知しない。
+ * 止めたのが本人以外（別のセッション、エージェント自身）のときは、ふつうの手番の終わりとして扱う。
+ */
+export const stoppedByUser = (input) => input?.hook_event_name === 'Interrupt' && (input.source ?? 'user') === 'user'
+
+/** 手番の始まり（ミリ秒）から数えた秒数。60 秒に届いていない手番を、60 秒と数えないように切り捨てる。分からなければ null */
+export const secondsSince = (started, now) => (started === null ? null : Math.max(0, Math.floor((now - started) / 1000)))
+
+/** 長さを `limit` 文字までにする。絵文字の途中で切らない */
+export const clip = (text, limit) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
+
+/**
+ * 送り先の URL。共有シークレットを平文で流さないように、https か、このマシン自身（http）だけを通す。使えなければ null
+ */
+export function backendUrl(config) {
+  const url = (config?.CC_NOTIFIER_BACKEND_URL ?? '').replace(/\/+$/, '')
+  return /^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url) ? url : null
 }
 
 /**
@@ -46,24 +68,64 @@ export function answeredIndex(waiting, input) {
 
 export const answered = (waiting, input) => answeredIndex(waiting, input) >= 0
 
-/** 確認待ちの目印を読む。本体とサブエージェントが同時に待つことがあるので、配列で持つ。無ければ null。 */
-export function readWaiting(path) {
-  let text
+/**
+ * 確認待ちの目印を読む。セッションごとのディレクトリに、待ち 1 件を 1 ファイルで置く
+ * （並んで動くフックが、互いの待ちを上書きしないように、作ると消すだけで表す）。無ければ null。
+ * 返す要素の `file` は、その待ちのファイル名。
+ */
+export function readWaiting(dir) {
+  let names
   try {
-    text = readFileSync(path, 'utf8')
-  } catch {
-    return null
+    names = readdirSync(dir)
+  } catch (e) {
+    // 前のバージョンのフックは、1 つのファイルに書いていた。何を待っているか分からない確認待ちとして扱う
+    return e.code === 'ENOTDIR' ? [{ actor: null, tool: '', file: null }] : null
   }
-  try {
-    const waiting = JSON.parse(text)
-      .filter((w) => w && typeof w === 'object')
-      .map(({ actor, tool }) => ({ actor: typeof actor === 'string' ? actor : null, tool: typeof tool === 'string' ? tool : '' }))
-    if (waiting.length > 0) return waiting
-  } catch {
-    // 読めない目印は、何を待っているか分からない確認待ちとして扱う
+  const waiting = []
+  for (const file of names.filter((name) => name.endsWith('.json')).sort()) {
+    let text
+    try {
+      text = readFileSync(join(dir, file), 'utf8')
+    } catch {
+      continue // ほかのフックが消した
+    }
+    try {
+      const { actor, tool } = JSON.parse(text)
+      waiting.push({ actor: typeof actor === 'string' ? actor : null, tool: typeof tool === 'string' ? tool : '', file })
+    } catch {
+      waiting.push({ actor: null, tool: '', file })
+    }
   }
-  return [{ actor: null, tool: '' }]
+  return waiting.length > 0 ? waiting : null
 }
+
+/** 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする */
+export function addWaiting(dir, { actor, tool }) {
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch {
+    // 前のバージョンのフックが書いたファイルが残っている
+    rmSync(dir, { force: true })
+    mkdirSync(dir, { recursive: true })
+  }
+  const path = join(dir, `${Date.now()}-${process.pid}.json`)
+  // 同時に動くほかのフックに、書きかけを読ませない
+  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool }))
+  renameSync(`${path}.tmp`, path)
+}
+
+/** 確認待ちを 1 件外す。`file` は readWaiting が返したもの */
+export function removeWaiting(dir, file) {
+  if (file === null) return rmSync(dir, { force: true })
+  rmSync(join(dir, file), { force: true })
+  try {
+    rmdirSync(dir)
+  } catch {
+    // ほかの待ちが残っている
+  }
+}
+
+export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
 
 /** 会話記録の末尾。読めなければ null。 */
 export function readTail(path) {
@@ -101,7 +163,8 @@ export function readSessions(sessionsDir) {
   for (const file of files) {
     try {
       const session = JSON.parse(readFileSync(join(sessionsDir, file), 'utf8'))
-      if (session && typeof session === 'object') sessions.push(session)
+      // 中身が足りないファイルは、書き換えの途中かもしれない。どのセッションが生きているかを決めない
+      if (typeof session?.sessionId === 'string') sessions.push(session)
       else complete = false
     } catch {
       complete = false
@@ -303,7 +366,7 @@ export function buildHelp(message, { agent, env, config, cwd, workspace }) {
     workspace,
     session_id: (agent && env[agent.sessionEnv]) || null,
     url: agent?.url(env) ?? null,
-    message: message.slice(0, MESSAGE_LIMIT),
+    message: clip(message, MESSAGE_LIMIT),
   }
 }
 
@@ -324,7 +387,7 @@ export function buildEvent(event, input, { agent, at, env, config, name, workspa
     workspace,
     name: name || null,
     url: agent.url(env),
-    message: (typeof message === 'string' && message.slice(0, MESSAGE_LIMIT)) || null,
+    message: (typeof message === 'string' && clip(message, MESSAGE_LIMIT)) || null,
     turn_seconds: event === 'stop' ? seconds : null,
     alive,
   }

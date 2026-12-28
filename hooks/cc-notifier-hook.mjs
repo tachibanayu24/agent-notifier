@@ -6,17 +6,16 @@
 // 任意で CC_NOTIFIER_MACHINE）。無いマシンでは何もしない。
 // フックが失敗するとセッションの邪魔になるので、何が起きても黙って成功で終わる。
 
-import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { answeredIndex, buildEvent, loadConfig, readWaiting, workspaceTitle } from './lib.mjs'
+import { addWaiting, answeredIndex, backendUrl, buildEvent, clearWaiting, loadConfig, readWaiting, removeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
 const CONFIG = process.env.CC_NOTIFIER_ENV || join(home, '.config/cc-notifier/env')
-// 確認待ちのセッションの目印。中身は、待っているサブエージェントとツールの一覧（lib.mjs の answeredIndex）。
-// ツールが動くたびにバックエンドへ送らずに済ませるために手元に置く
+// 確認待ちのセッションの目印。セッションごとのディレクトリに、待っているサブエージェントとツールを 1 件 1 ファイルで置く
+// （lib.mjs の readWaiting）。ツールが動くたびにバックエンドへ送らずに済ませるために手元に置く
 const WAITING = join(home, '.cache/cc-notifier/waiting')
 
 async function readStdin() {
@@ -25,12 +24,26 @@ async function readStdin() {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-const modified = (path) => {
-  try {
-    return statSync(path).mtimeMs
-  } catch {
-    return null
+/**
+ * バックエンドへ送る。届かなかったとき（つながらない、5xx）は、`timeouts` の数だけ試す。
+ * 確認待ちは、送れないと、本人が気づくまで次の出来事が起きない
+ */
+async function post(url, secret, body, timeouts) {
+  let res = null
+  for (const timeout of timeouts) {
+    try {
+      res = await fetch(`${url}/v1/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeout),
+      })
+      if (res.status < 500) return res
+    } catch {
+      res = null
+    }
   }
+  return res
 }
 
 async function main() {
@@ -47,27 +60,24 @@ async function main() {
   if (!event) return
 
   const config = loadConfig(CONFIG)
-  if (!config?.CC_NOTIFIER_BACKEND_URL || !config.CC_NOTIFIER_SHARED_SECRET) return
+  const url = backendUrl(config)
+  if (!url || !config.CC_NOTIFIER_SHARED_SECRET) return
 
   const session = agent.open(input, event, where)
   if (session === false) return
 
+  let answered = null
   if (event === 'wait') {
-    const added = agent.waitingFor(input)
-    const others = (waiting ?? []).filter((w) => w.actor !== added.actor || w.tool !== added.tool)
-    mkdirSync(WAITING, { recursive: true })
-    writeFileSync(marker, JSON.stringify([...others, added]))
+    addWaiting(marker, agent.waitingFor(input))
   } else if (event === 'resume') {
-    // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする
-    const rest = waiting.filter((_, i) => i !== answeredIndex(waiting, input))
-    if (rest.length > 0) {
-      writeFileSync(marker, JSON.stringify(rest))
-      return
-    }
+    answered = waiting[answeredIndex(waiting, input)]
+    removeWaiting(marker, answered.file)
+    // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
+    // 外してから読み直す（同時に答えが出たときに、どちらのフックも送らずに終わらないように）
+    if (readWaiting(marker)) return
   } else {
-    rmSync(marker, { force: true })
+    clearWaiting(marker)
   }
-  const marked = event === 'resume' ? modified(marker) : null
 
   // セッションの終わりと、エージェントがすぐ打ち切るフックは、間に合うように、cmux に聞かずに短い期限で送る
   const hurried = event === 'end' || agent.hurried(input)
@@ -82,15 +92,9 @@ async function main() {
     message: agent.messageFor(input, event),
     seconds: event === 'stop' ? agent.turnSeconds(input, at) : null,
   })
-  const res = await fetch(`${config.CC_NOTIFIER_BACKEND_URL.replace(/\/+$/, '')}/v1/events`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.CC_NOTIFIER_SHARED_SECRET}` },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(hurried ? 2000 : 5000),
-  })
-  // 再開は、届いてから目印を消す。届かなければ、次のツールの実行でもう一度送る。
-  // 送っているあいだに次の確認待ちが目印を書き直していたら、それは消さない
-  if (event === 'resume' && res.ok && modified(marker) === marked) rmSync(marker, { force: true })
+  const res = await post(url, config.CC_NOTIFIER_SHARED_SECRET, body, hurried ? [2000] : [4000, 3000])
+  // 再開が届かなかったら、目印を戻す。次のツールの実行でもう一度送る
+  if (answered && !res?.ok) addWaiting(marker, answered)
 }
 
 main().catch(() => {}).finally(() => process.exit(0))

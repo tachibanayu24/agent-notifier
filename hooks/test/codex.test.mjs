@@ -8,7 +8,7 @@ import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { codex, eventFor, isHeadless, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
-import { aliveTrackedSessionIds, findAncestor, remember } from '../lib.mjs'
+import { aliveTrackedSessionIds, findAncestor, readWaiting, remember } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -227,10 +227,23 @@ test('本体とサブエージェントが同時に待っているときは、�
     { ...bash, hook_event_name: 'PostToolUse', agent_id: 'b' },
   ])
   assert.deepEqual(received.map((b) => b.event), ['wait', 'wait'])
-  assert.deepEqual(JSON.parse(readFileSync(join(tmp, '.cache/cc-notifier/waiting/s1'), 'utf8')), [{ actor: 'a', tool: 'Bash' }])
+  assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map(({ actor, tool }) => [actor, tool]), [['a', 'Bash']])
   await run([{ ...bash, hook_event_name: 'PostToolUse', agent_id: 'a' }])
   assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'resume'])
   assert.ok(!existsSync(join(tmp, '.cache/cc-notifier/waiting/s1')))
+})
+
+test('同時に届いた確認待ちを、互いに上書きしない', async (t) => {
+  const { received } = await setup(t)
+  const wait = (id) => ({ hook_event_name: 'PermissionRequest', session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), tool_name: 'Bash', tool_input: {}, agent_id: id })
+  const hook = (input) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [HOOK, 'codex'], { env: { HOME: tmp, PATH: process.env.PATH }, stdio: ['pipe', 'ignore', 'ignore'] })
+    child.on('close', resolve)
+    child.stdin.end(JSON.stringify(input))
+  })
+  await Promise.all(['a', 'b', 'c', 'd'].map((id) => hook(wait(id))))
+  assert.equal(received.length, 4)
+  assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor).sort(), ['a', 'b', 'c', 'd'])
 })
 
 test('codex exec は送らない', async (t) => {

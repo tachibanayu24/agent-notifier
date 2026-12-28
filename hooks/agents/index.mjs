@@ -40,8 +40,12 @@ const list = Object.values(AGENTS)
 export function aliveSessionIds(where) {
   const alive = {}
   for (const agent of list) {
-    const ids = agent.aliveSessionIds(where)
-    if (ids) alive[agent.id] = ids
+    try {
+      const ids = agent.aliveSessionIds(where)
+      if (ids) alive[agent.id] = ids
+    } catch {
+      // 1 つのエージェントの一覧を作れなくても、ほかのエージェントの出来事は送る
+    }
   }
   return alive
 }

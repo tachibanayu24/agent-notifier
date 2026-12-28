@@ -6,7 +6,7 @@
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { closeSync, openSync, readSync } from 'node:fs'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, readTail, remember, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 /** 本人に質問するツール。答えるまで手番が止まる */
@@ -19,9 +19,6 @@ export function eventFor(input, waiting) {
       return 'wait'
     case 'PreToolUse':
       return input.tool_name === QUESTION_TOOL ? 'wait' : null
-    case 'Interrupt':
-      // 本人が止めた。Stop は届かない
-      return 'stop'
     default:
       return commonEventFor(input, waiting)
   }
@@ -64,9 +61,8 @@ export function turnStartedAt(transcriptPath, turnId) {
 
 /** 手番にかかった秒数。本人が止めた手番は、本人が見ているので 0（通知しない）。分からなければ null。 */
 export function turnSeconds(input, now) {
-  if (input.hook_event_name === 'Interrupt') return 0
-  const started = turnStartedAt(input.transcript_path, input.turn_id)
-  return started === null ? null : Math.max(0, Math.round((now - started) / 1000))
+  if (stoppedByUser(input)) return 0
+  return secondsSince(turnStartedAt(input.transcript_path, input.turn_id), now)
 }
 
 /**

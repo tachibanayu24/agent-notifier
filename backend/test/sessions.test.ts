@@ -12,7 +12,6 @@ function database(): Database & { rows(): { session_id: string; state: string; a
   for (const file of readdirSync(dir).sort()) sqlite.exec(readFileSync(new URL(file, dir), 'utf8'))
   const statement = (sql: string, values: unknown[] = []): Statement & { all(): unknown[] } => ({
     bind: (...next) => statement(sql, next),
-    first: async <T>() => (sqlite.prepare(sql).get(...(values as never[])) ?? null) as T | null,
     all: () => sqlite.prepare(sql).all(...(values as never[])),
   })
   return {
@@ -76,6 +75,25 @@ test('終わったセッションを、終わりより前に起きた出来事�
   // 同じ ID で再開したセッション（終わりより後の出来事）は、作り直す
   assert.equal((await applyEvent(db, event('a', 'start', 40), 100)).applied, true)
   assert.deepEqual(states(db), { a: 'idle' })
+})
+
+test('生きているセッションの一覧で消したセッションを、それより前に起きた出来事で作り直さない', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 1), 100)
+  assert.deepEqual((await applyEvent(db, event('b', 'prompt', 6, { alive: { claude: ['b'] } }), 100)).ended, ['a'])
+  assert.equal((await applyEvent(db, event('a', 'wait', 4), 100)).applied, false)
+  assert.deepEqual(states(db), { b: 'working' })
+  // 一覧のほうが間違っていて、そのあとに出来事が届いたら、作り直す
+  assert.equal((await applyEvent(db, event('a', 'wait', 7), 100)).applied, true)
+})
+
+test('行の無いセッションに再開が先に届いたら、その前の確認待ちを反映しない', async () => {
+  // 開始と入力を送れなかったセッションで、確認待ち（cmux に聞いていて遅れた）より先に再開が届いた
+  const db = database()
+  assert.equal((await applyEvent(db, event('a', 'resume', 9), 100)).applied, false)
+  assert.equal((await applyEvent(db, event('a', 'wait', 8), 100)).applied, false)
+  assert.deepEqual(db.rows(), [])
+  assert.equal((await applyEvent(db, event('a', 'wait', 10), 100)).applied, true)
 })
 
 test('終わったセッションの記録は、1 日たったら消す', async () => {

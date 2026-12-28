@@ -1,13 +1,58 @@
 // Claude Code のフックの入力を、バックエンドへ送る出来事に直す部品。
 
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { aliveSessionIds, answered, commonEventFor, readSessions, readTail } from '../lib.mjs'
+import { aliveSessionIds, answered, commonEventFor, readSessions, readTail, secondsSince, stoppedByUser } from '../lib.mjs'
 
 /** 許可や質問で、本人の入力を待っていることを表す通知の種類 */
 const WAITING = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog']
 
+/** このフックを呼んだ Claude Code の、設定のディレクトリ */
+const configDir = ({ home, env }) => env.CLAUDE_CONFIG_DIR || join(home, '.claude')
+
 /** Claude Code が、動いているセッションを書くディレクトリ */
-const sessionsDir = ({ home, env }) => join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'sessions')
+const sessionsDir = (where) => join(configDir(where), 'sessions')
+
+/** 既定でない設定のディレクトリ（CLAUDE_CONFIG_DIR）を使ったことを書き残す場所 */
+const knownDirs = ({ home }) => join(home, '.cache/cc-notifier/claude-config-dirs')
+
+/**
+ * このマシンで使われている、設定のディレクトリのすべて。
+ * 生きているセッションの一覧はマシン全体のものとして送るので、いまのフックのディレクトリだけを読むと、
+ * ほかのディレクトリで動いているセッションが落ちたものとして消される。
+ */
+function configDirs(where) {
+  const dirs = new Set([join(where.home, '.claude'), configDir(where)])
+  try {
+    for (const name of readdirSync(knownDirs(where))) dirs.add(Buffer.from(name, 'base64url').toString('utf8'))
+  } catch {
+    // 既定のディレクトリしか使っていない
+  }
+  return [...dirs]
+}
+
+function rememberConfigDir(where) {
+  if (!where.env.CLAUDE_CONFIG_DIR) return
+  const path = join(knownDirs(where), Buffer.from(where.env.CLAUDE_CONFIG_DIR).toString('base64url'))
+  if (existsSync(path)) return
+  mkdirSync(knownDirs(where), { recursive: true })
+  writeFileSync(path, '')
+}
+
+/** このマシンで生きている Claude Code のセッションの ID。分からなければ null */
+function aliveIn(where) {
+  const alive = []
+  let found = false
+  for (const dir of configDirs(where)) {
+    const sessions = join(dir, 'sessions')
+    if (!existsSync(sessions)) continue
+    const ids = aliveSessionIds(sessions)
+    if (!ids) return null
+    alive.push(...ids)
+    found = true
+  }
+  return found ? alive : null
+}
 
 /**
  * 確認待ちの目印に書く内容。
@@ -29,9 +74,6 @@ export function eventFor(input, waiting) {
     case 'PostToolUseFailure':
       // 承認したツールが失敗で終わったときも、本人は答えている
       return answered(waiting, input) ? 'resume' : null
-    case 'Interrupt':
-      // 本人が止めた。Stop は届かない
-      return 'stop'
     case 'StopFailure':
       // API のエラーで手番が終わった。Stop は届かない
       return 'fail'
@@ -44,7 +86,8 @@ export function eventFor(input, waiting) {
 export function messageFor(input, event) {
   if (event === 'wait') return input.message
   if (event === 'fail') return input.last_assistant_message || input.error_details || input.error
-  return input.last_assistant_message
+  // 本人以外が止めた手番では、止めた理由が届く
+  return input.last_assistant_message || (input.hook_event_name === 'Interrupt' && !stoppedByUser(input) ? input.reason : null)
 }
 
 function isPrompt(entry) {
@@ -77,9 +120,8 @@ export function turnStartedAt(transcriptPath) {
 
 /** 手番にかかった秒数。本人が止めた手番は、本人が見ているので 0（通知しない）。分からなければ null。 */
 export function turnSeconds(input, now) {
-  if (input.hook_event_name === 'Interrupt') return 0
-  const started = turnStartedAt(input.transcript_path)
-  return started === null ? null : Math.max(0, Math.round((now - started) / 1000))
+  if (stoppedByUser(input)) return 0
+  return secondsSince(turnStartedAt(input.transcript_path), now)
 }
 
 /** このセッションのファイル。無ければ null。 */
@@ -102,9 +144,12 @@ export const claude = {
   url: sessionUrl,
   hurried: () => false,
   open(input, _event, where) {
-    // `claude -p` のような、人が向き合っていないセッションは知らせない
+    rememberConfigDir(where)
     const session = findSession(input.session_id, sessionsDir(where))
-    return session?.kind && session.kind !== 'interactive' ? false : { name: session?.name ?? null }
+    // `claude -p` や Agent SDK のような、人が向き合っていないセッションは知らせない。
+    // 起動のしかたは `sdk-cli`、`sdk-ts` のように届く。バックグラウンドのセッション（kind が bg）は、本人の答えを待つので知らせる
+    const entrypoint = session?.entrypoint ?? where.env.CLAUDE_CODE_ENTRYPOINT ?? ''
+    return entrypoint.startsWith('sdk') ? false : { name: session?.name ?? null }
   },
-  aliveSessionIds: (where) => aliveSessionIds(sessionsDir(where)),
+  aliveSessionIds: aliveIn,
 }

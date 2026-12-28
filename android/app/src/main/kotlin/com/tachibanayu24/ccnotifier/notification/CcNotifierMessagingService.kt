@@ -11,6 +11,12 @@ class CcNotifierMessagingService : FirebaseMessagingService() {
         RegistrationWorker.enqueue(applicationContext)
     }
 
+    /** 端末が長くつながらず、FCM が保留していた知らせを捨てた。何が変わったか分からないので、一覧を取り直す */
+    override fun onDeletedMessages() {
+        super.onDeletedMessages()
+        WidgetSyncWorker.enqueueOnce(applicationContext)
+    }
+
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         val event = FcmEvent.parse(message.data) ?: return

@@ -44,7 +44,10 @@ const text = (value: unknown, max: number): string | null =>
 
 /** 長すぎるものは切って受け取る文字列 */
 const cutText = (value: unknown, max: number): string | null =>
-  typeof value === 'string' && value.length > 0 ? value.slice(0, max) : null
+  typeof value === 'string' && value.length > 0 ? clip(value, max) : null
+
+/** 長さを `max` 文字までにする。絵文字の途中で切ると、FCM に送れない文字列になる */
+export const clip = (value: string, max: number): string => value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
 
 /** エージェントの名前。ここでは一覧を持たず、形だけを見る。エージェントを足すときにバックエンドを変えずに済ませるため */
 const agentId = (value: unknown): string | null =>
@@ -115,7 +118,7 @@ export function stateAfter(event: EventName): State | null {
 
 function cut(message: string | null): string {
   const flat = (message ?? '').split(/\s+/).filter(Boolean).join(' ')
-  return flat.length > BODY_LIMIT ? flat.slice(0, BODY_LIMIT - 1) + '…' : flat
+  return flat.length > BODY_LIMIT ? clip(flat, BODY_LIMIT - 1) + '…' : flat
 }
 
 interface Place {

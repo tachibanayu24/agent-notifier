@@ -12,7 +12,7 @@ flowchart LR
     CC["Claude Code、Codex"] -. "フック" .-> HK["hooks/cc-notifier-hook.mjs"]
   end
   subgraph CF["Cloudflare Workers"]
-    API["backend（Hono）"] <--> D1[("D1<br/>devices / sessions / usage / heartbeats")]
+    API["backend（Hono）"] <--> D1[("D1<br/>devices / sessions / absent_sessions / usage / heartbeats")]
   end
   subgraph PHONE["Android"]
     SVC["FCM の受信"] --> NOTI["通知"]
@@ -40,7 +40,7 @@ flowchart LR
 | `prompt` | UserPromptSubmit | 同じ | 実行中 | なし |
 | `wait` | Notification（`permission_prompt`、`elicitation_dialog`、`elicitation_url_dialog`） | PermissionRequest、PreToolUse（質問のツール `request_user_input`） | 確認待ち | `✋ [WAIT] ワークスペース名` |
 | `resume` | PostToolUse、PostToolUseFailure（確認待ちのあとの 1 回だけ） | PostToolUse（同じ） | 実行中 | なし |
-| `stop` | Stop、Interrupt（本人が止めた。通知しない） | 同じ | 待機 | `[DONE] ワークスペース名`（下の条件を満たす手番だけ） |
+| `stop` | Stop、Interrupt（本人が止めたときは通知しない） | 同じ | 待機 | `[DONE] ワークスペース名`（下の条件を満たす手番だけ） |
 | `fail` | StopFailure（API のエラーで手番が終わった） | なし | 待機 | `⚠️ [FAIL] ワークスペース名` |
 | `end` | SessionEnd | 同じ | 行を消す | なし |
 
@@ -54,7 +54,9 @@ flowchart LR
 - マシンが 2 台以上あるときだけ、通知の題とウィジェットにマシン名を出す
 - 出来事は、届いた順ではなく、フックの側で起きた順に反映する。遅れて届いた古い出来事は捨てる
 - 終了の出来事を送れずに落ちたセッションは、同じマシンの次の出来事に付いてくる「生きているセッションの一覧」で消える。一覧はエージェントごとに送り、一覧を読めなかったエージェントの行は消さない
-- `claude -p` や `codex exec` のような、人が向き合っていないセッションは送らない
+- `claude -p`、Agent SDK、`codex exec` のような、人が向き合っていないセッションは送らない。Claude Code のバックグラウンドのセッションは、本人の答えを待つので送る
+    - Claude Code はセッションのファイルの起動のしかた（`sdk-cli` など）、Codex は会話記録の 1 行目で見分ける。どちらも読めないセッションは、人が向き合っているものとして送る
+- 確認待ちの通知は、Claude Code では、数秒のあいだ答えが無いときに出る。Codex では、許可を求めた時点で出る
 - 出来事には、どのエージェントのセッションかを付ける。アプリの一覧と通知には、エージェントのロゴが出る
 
 エージェントごとに、できないことがある。
@@ -64,7 +66,9 @@ flowchart LR
 | 通知をタップしてセッションを開く | Remote Control につながっているときだけ | できない（アプリが開く） |
 | セッションの名前 | 出る | 出ない |
 | 失敗で終わった手番の通知 | 出る | 出ない（フックが無い） |
-| サブエージェントの確認待ち | 誰が待っているかがフックに届かないので、同じ名前のツールが終わると解除される | サブエージェントごとに見分ける |
+| サブエージェントの確認待ち | 誰が待っているかがフックに届かないので、同じ名前のツールが終わると解除される（通知の文面からツールの名前を読めないときは、どのツールでも解除される） | サブエージェントごとに見分ける |
+| 許可を断ったあと | 手番が終わるか、同じ名前のツールが動くまで、確認待ちのまま残る（断ったことがフックに届かない） | 同じ |
+| 自動レビュアー（`approvals_reviewer = "auto_review"`） | 無い | 本人が答えなくてよい許可でも、確認待ちを通知する（フックが、レビュアーに回す前に呼ばれる） |
 
 ## 目立たせ方
 
@@ -97,7 +101,7 @@ Claude Code と Codex のほかのエージェントに対応させるときに�
 1. `hooks/agents/<名前>.mjs` に、そのエージェントのフックの入力を出来事に直す定義を書き、`hooks/agents/index.mjs` に並べる（項目は `index.mjs` の先頭にある）。フックの名前が Claude Code と同じものは `lib.mjs` の `commonEventFor` に任せ、違うものだけを書く
 2. `android/` の `data/Agent.kt` に 1 行と、ロゴの drawable を足す。足す前でも、一覧には端末のプロンプトの印が、通知にはエージェントの名前が出る
 
-セッションの ID は、エージェントとマシンをまたいで重ならないものとして扱う（Claude Code と Codex は UUID）。連番のような重なりうる ID を使うエージェントでは、定義の `normalize` で、エージェントの名前を前に付けるなどして重ならないようにする。
+セッションの ID は、エージェントとマシンをまたいで重ならないものとして扱う（Claude Code と Codex は UUID）。連番のような重なりうる ID を使うエージェントでは、定義の `normalize` で、エージェントとマシンの名前を前に付けるなどして重ならないようにする。ID に使える文字は、英数字、`_`、`-` だけ（ほかの文字を含む ID の出来事は送らない）。
 
 ## 利用枠
 

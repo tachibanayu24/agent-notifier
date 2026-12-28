@@ -5,7 +5,6 @@ import { stateAfter, type HookEvent, type State } from './events.ts'
 /** D1 のうち、ここで使う部分。テストでは同じ形の SQLite を渡す */
 export interface Statement {
   bind(...values: unknown[]): Statement
-  first<T>(): Promise<T | null>
 }
 export interface Database {
   prepare(sql: string): Statement
@@ -51,15 +50,24 @@ const ids = (result: { results?: unknown[] } | undefined): string[] =>
 export async function applyEvent(db: Database, event: HookEvent, now: number): Promise<Applied> {
   const at = event.at ?? now
   const state = stateAfter(event.event)
-  const current = await db
-    .prepare('SELECT state, agent, workspace, name, cwd, url, machine FROM sessions WHERE session_id = ?')
-    .bind(event.session_id)
-    .first<Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine'>>()
+  /** 行の無いセッションに、この時刻までの出来事が届いたことを残す */
+  const absent = (select: string, ...values: unknown[]) =>
+    db
+      .prepare(
+        `INSERT INTO absent_sessions (session_id, event_at) ${select}
+         ON CONFLICT(session_id) DO UPDATE SET event_at = MAX(event_at, excluded.event_at)`,
+      )
+      .bind(...values)
 
-  const writes: Statement[] = []
+  // 前の内容の読み取りも、書き込みと同じバッチ（1 つのトランザクション）に入れる。
+  // 別々に読むと、同時に届いた出来事どうしで、変わったかどうかを見誤る
+  const writes: Statement[] = [
+    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine FROM sessions WHERE session_id = ?').bind(event.session_id),
+  ]
   if (state === null) {
     writes.push(
       db.prepare('DELETE FROM sessions WHERE session_id = ?1 AND event_at <= ?2 RETURNING session_id').bind(event.session_id, at),
+      absent('SELECT ?1, ?2 WHERE true', event.session_id, at),
     )
   } else if (event.event === 'resume') {
     // 再開は、確認待ちの行があるときだけ意味を持つ。送り直しが終了のあとに届いても、行を作り直さない
@@ -70,6 +78,8 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
            WHERE session_id = ?1 AND event_at <= ?2 RETURNING session_id`,
         )
         .bind(event.session_id, at, state, now),
+      // 行がまだ無いとき（その前の出来事が届いていない）も、再開より前の確認待ちが後から届いたら反映しない
+      absent('SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)', event.session_id, at),
     )
   } else {
     writes.push(
@@ -78,7 +88,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
           // ワークスペースの名前は、急いで送る出来事（本人が止めたとき）には付いてこない。そのときは前の名前を残す
           `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10
-           WHERE NOT EXISTS (SELECT 1 FROM ended_sessions WHERE session_id = ?1 AND ended_at >= ?10)
+           WHERE NOT EXISTS (SELECT 1 FROM absent_sessions WHERE session_id = ?1 AND event_at >= ?10)
            ON CONFLICT(session_id) DO UPDATE SET
              machine = excluded.machine, agent = excluded.agent,
              workspace = COALESCE(excluded.workspace, sessions.workspace), name = excluded.name,
@@ -91,45 +101,29 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
         .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at),
     )
   }
-  if (state === null) {
-    // 終わった時刻を残す。行を消すと、どこまで反映したかも消えるので、終わりより前の出来事が遅れて届くと行が作り直される
-    writes.push(
-      db
-        .prepare(
-          `INSERT INTO ended_sessions (session_id, ended_at) VALUES (?1, ?2)
-           ON CONFLICT(session_id) DO UPDATE SET ended_at = MAX(ended_at, excluded.ended_at)`,
-        )
-        .bind(event.session_id, at),
-    )
-  }
 
   // そのマシンでもう動いていないセッション（落ちて、終了の出来事を送れなかったもの）を消す。
-  // 一覧はエージェントごとに届くので、一覧のあるエージェントの行だけを突き合わせる
+  // 一覧はエージェントごとに届くので、一覧のあるエージェントの行だけを突き合わせる。
+  // 消す行は、明示的に終わったセッションと同じく、時刻を残す
   const removals: number[] = []
+  const remove = (where: string, ...values: unknown[]) => {
+    writes.push(absent(`SELECT session_id, ?1 FROM sessions WHERE ${where}`, at, ...values))
+    removals.push(writes.length)
+    writes.push(db.prepare(`DELETE FROM sessions WHERE ${where} RETURNING session_id`).bind(at, ...values))
+  }
   const lists = Object.entries(event.alive ?? {})
   for (const [agent, alive] of lists) {
-    removals.push(writes.length)
-    writes.push(
-      db
-        .prepare(
-          `DELETE FROM sessions WHERE machine = ?1 AND agent = ?2 AND event_at < ?3
-           AND session_id NOT IN (SELECT value FROM json_each(?4)) RETURNING session_id`,
-        )
-        .bind(event.machine, agent, at, JSON.stringify(alive)),
+    remove(
+      'machine = ?2 AND agent = ?3 AND event_at < ?1 AND session_id NOT IN (SELECT value FROM json_each(?4))',
+      event.machine,
+      agent,
+      JSON.stringify(alive),
     )
   }
   if (lists.length > 0) {
     const everyone = JSON.stringify(lists.flatMap(([, alive]) => alive))
     // エージェントを送らない古いフックが作った行。どの一覧にも無ければ消す
-    removals.push(writes.length)
-    writes.push(
-      db
-        .prepare(
-          `DELETE FROM sessions WHERE machine = ?1 AND agent IS NULL AND event_at < ?2
-           AND session_id NOT IN (SELECT value FROM json_each(?3)) RETURNING session_id`,
-        )
-        .bind(event.machine, at, everyone),
-    )
+    remove('machine = ?2 AND agent IS NULL AND event_at < ?1 AND session_id NOT IN (SELECT value FROM json_each(?3))', event.machine, everyone)
     // 出来事は無いが生きているセッションが、古い行として消されないようにする
     writes.push(
       db
@@ -142,10 +136,11 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
   }
 
   const results = await db.batch(writes)
-  const applied = ids(results[0]).length > 0
+  type Shown = Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine'>
+  const current = ((results[0]?.results ?? [])[0] as Shown | undefined) ?? null
+  const applied = ids(results[1]).length > 0
   const ended = [...(state === null && applied ? [event.session_id] : []), ...removals.flatMap((i) => ids(results[i]))]
-  const shown = (row: { state: State; agent: string | null; workspace: string | null; name: string | null; cwd: string; url: string | null; machine: string }) =>
-    JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine])
+  const shown = (row: Shown) => JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine])
   const changed =
     ended.length > 0 ||
     (applied &&
@@ -162,12 +157,12 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
   return { state: applied ? state : null, applied, changed, ended }
 }
 
-/** 終わったセッションの記録を残す長さ。出来事が遅れて届くのは、長くても送信の期限（数秒）のあいだ */
-const ENDED_FOR_MS = 24 * 3600 * 1000
+/** 行の無いセッションの記録を残す長さ。出来事が遅れて届くのは、長くても送信の期限（数秒）のあいだ */
+const ABSENT_FOR_MS = 24 * 3600 * 1000
 
-/** 古くなった行を消す。出来事が届かなくなったセッションと、終わったセッションの記録 */
+/** 古くなった行を消す。出来事が届かなくなったセッションと、行の無いセッションの記録 */
 export const sweep = (db: Database, now: number, staleAfterMs: number): Promise<unknown> =>
   db.batch([
     db.prepare('DELETE FROM sessions WHERE updated_at < ?').bind(now - staleAfterMs),
-    db.prepare('DELETE FROM ended_sessions WHERE ended_at < ?').bind(now - ENDED_FOR_MS),
+    db.prepare('DELETE FROM absent_sessions WHERE event_at < ?').bind(now - ABSENT_FOR_MS),
   ])

@@ -3,6 +3,7 @@ import { bearerAuth } from './auth'
 import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp } from './events'
 import { FcmInvalidTokenError, sendFcm, type FcmEnv, type FcmPriority } from './fcm'
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat'
+import { messagesFor } from './messages'
 import type { Notification } from './notification'
 import { applyEvent, sweep, type SessionRow } from './sessions'
 import { parseUsage, usageAlerts, withoutUnsent, type Alerted } from './usage'
@@ -56,44 +57,26 @@ async function push(env: Bindings, data: Record<string, string>, priority: FcmPr
   return sent
 }
 
-/** 1 通の data メッセージに入れる、消えたセッションの ID の数。ID は長くて 200 文字 */
-const ENDED_PER_MESSAGE = 12
-
-const chunks = <T>(items: T[], size: number): T[][] =>
-  Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size))
-
 /** 通知として出す。寝ている端末も起こす */
-const notify = (env: Bindings, notification: Notification & { at?: string; ended?: string }): Promise<number> =>
+const notify = (env: Bindings, notification: Notification): Promise<number> =>
   push(env, { type: 'notify', ...notification }, 'high')
 
 app.post('/v1/events', async (c) => {
   const event = parseEvent(await c.req.json().catch(() => null))
   if (!event) return c.json({ error: 'invalid event' }, 400)
   const db = c.env.DB
-  const { state, applied, changed, ended } = await applyEvent(db, event, Date.now())
+  const now = Date.now()
+  const result = await applyEvent(db, event, now)
+  const { state, applied } = result
 
   const machines = await db.prepare('SELECT COUNT(DISTINCT machine) AS n FROM sessions').first<{ n: number }>()
   const notification = applied ? notificationFor(event, machines?.n ?? 1) : null
-  // 一覧から消えたセッション。端末は、それらの確認待ちの通知を消す。
-  // FCM の data は全体で 4096 バイトまでなので、多いときは分けて送る
-  const [gone, ...more] = chunks(ended, ENDED_PER_MESSAGE).map((ids) => ids.join(','))
-  const at = String(event.at ?? Date.now())
-  const sync = (ids: string | undefined) => ({
-    type: 'sync',
-    session_id: event.session_id,
-    state: applied ? (state ?? 'ended') : 'unchanged',
-    at,
-    ...(ids ? { ended: ids } : {}),
-  })
-
+  // 先頭が、通知か、ウィジェットを更新させる知らせ。残りは、一覧から消えたセッションの続き
   let pushed = 0
-  if (notification) {
-    pushed = await notify(c.env, { ...notification, at, ...(gone ? { ended: gone } : {}) })
-  } else if (changed) {
-    // 通知は出さず、ウィジェットを更新させる。寝ている端末を起こすほどではないので通常の優先度
-    pushed = await push(c.env, sync(gone), 'normal')
+  for (const [i, message] of messagesFor(event, result, notification, now).entries()) {
+    const sent = await push(c.env, message.data, message.priority)
+    if (i === 0) pushed = sent
   }
-  for (const ids of more) await push(c.env, sync(ids), 'normal')
   return c.json({ ok: true, state, applied, notified: notification !== null, pushed })
 })
 

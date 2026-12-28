@@ -21,7 +21,7 @@ sealed interface FcmEvent {
 
     data class Sync(
         val sessionId: String,
-        /** working / waiting / idle / ended */
+        /** working / waiting / idle / ended。unchanged は、状態を伝えず、消えたセッション（ended）だけを伝える */
         val state: String,
         val at: Long? = null,
         val ended: List<String> = emptyList(),

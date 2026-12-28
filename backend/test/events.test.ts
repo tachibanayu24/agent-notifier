@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp, stateAfter, type HelpRequest, type HookEvent } from '../src/events.ts'
+import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp, stateAfter, type HelpRequest, type HookEvent, clip } from '../src/events.ts'
 
 const base: HookEvent = {
   machine: 'MacBook',
@@ -211,4 +211,9 @@ test('呼び出しにも、呼んだエージェントを付ける', () => {
   assert.equal(help.agent, 'codex')
   assert.equal(helpNotification(help, 1).agent, 'codex')
   assert.equal('agent' in helpNotification(parseHelp({ machine: 'm', cwd: '/x', message: '理由' })!, 1), false)
+})
+
+test('長い文字列を、絵文字の途中で切らない', () => {
+  assert.equal(clip('a😀', 2), 'a')
+  assert.equal(clip('a😀', 3), 'a😀')
 })

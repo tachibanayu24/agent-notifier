@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { callingAgent } from './agents/index.mjs'
-import { buildHelp, loadConfig, workspaceTitle } from './lib.mjs'
+import { backendUrl, buildHelp, loadConfig, workspaceTitle } from './lib.mjs'
 
 const USAGE = '使い方: cc-notify help <呼ぶ理由>'
 
@@ -25,20 +25,23 @@ async function main() {
 
   const home = process.env.HOME || homedir()
   const config = loadConfig(process.env.CC_NOTIFIER_ENV || join(home, '.config/cc-notifier/env'))
-  if (!config?.CC_NOTIFIER_BACKEND_URL || !config.CC_NOTIFIER_SHARED_SECRET) {
-    fail('送り先の設定（~/.config/cc-notifier/env）がありません。通知は送っていません')
+  const url = backendUrl(config)
+  if (!url || !config.CC_NOTIFIER_SHARED_SECRET) {
+    fail('送り先の設定（~/.config/cc-notifier/env）が無いか、送り先が https ではありません。通知は送っていません')
   }
 
   const body = buildHelp(message, { agent: callingAgent(process.env), env: process.env, config, cwd: process.cwd(), workspace: workspaceTitle(process.env) })
   let res
   try {
-    res = await fetch(`${config.CC_NOTIFIER_BACKEND_URL.replace(/\/+$/, '')}/v1/help`, {
+    res = await fetch(`${url}/v1/help`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.CC_NOTIFIER_SHARED_SECRET}` },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     })
   } catch (e) {
+    // 応答を待ち切れなかったときは、送られているかもしれない。送っていないと言い切ると、もう一度呼ばれて二重になる
+    if (e.name === 'TimeoutError') fail('バックエンドから応答がありませんでした。通知が送られたかは分かりません')
     fail(`バックエンドに届きませんでした（${e.name}）。通知は送っていません`)
   }
   if (!res.ok) fail(`バックエンドが ${res.status} を返しました。通知は送っていません`)
