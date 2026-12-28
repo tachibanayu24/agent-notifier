@@ -7,11 +7,16 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'request_user_input'
+/**
+ * 本人に質問するツールのうち、答えを待たずに終わるもの（0.180.0 の既定のモデルはこちらを使う）。
+ * 質問を出した時点でツールは終わり、手番も終わる。本人は、次の入力で答える
+ */
+const ASYNC_QUESTION_TOOL = 'request_user_input_async'
 
 /**
  * 動いているセッションを書き残すディレクトリ。
@@ -37,14 +42,18 @@ export function eventFor(input, waiting) {
     case 'PermissionRequest':
       return 'wait'
     case 'PreToolUse':
-      return input.tool_name === QUESTION_TOOL ? 'wait' : null
+      return input.tool_name === QUESTION_TOOL || input.tool_name === ASYNC_QUESTION_TOOL ? 'wait' : null
     default:
       return commonEventFor(input, waiting)
   }
 }
 
 /** 確認待ちの目印に書く内容。 */
-export const waitingFor = (input) => ({ actor: actorOf(input), tool: typeof input?.tool_name === 'string' ? input.tool_name : '' })
+export const waitingFor = (input) => ({
+  actor: actorOf(input),
+  tool: typeof input?.tool_name === 'string' ? input.tool_name : '',
+  ...(input?.tool_name === ASYNC_QUESTION_TOOL ? { untilPrompt: true } : {}),
+})
 
 /**
  * 確認待ちの通知の本文。許可では、求めている理由。無ければツールの名前。質問では、最初の質問。
@@ -52,7 +61,8 @@ export const waitingFor = (input) => ({ actor: actorOf(input), tool: typeof inpu
  */
 export function waitMessage(input) {
   const { description, questions } = input?.tool_input ?? {}
-  const question = Array.isArray(questions) ? questions[0]?.question : null
+  // 答えを待たずに終わる質問のツールでは、質問の文が title に入る
+  const question = Array.isArray(questions) ? (questions[0]?.question ?? questions[0]?.title) : null
   return [description, question, input?.tool_name].find((v) => typeof v === 'string' && v.trim()) ?? null
 }
 
@@ -104,6 +114,9 @@ export function isHeadless(transcriptPath) {
   }
 }
 
+/** 常駐の `codex app-server` のコマンドラインか */
+export const isDaemon = (args) => /(^|\s)app-server(\s|$)/.test(args)
+
 /** エージェントの定義。項目の意味は index.mjs にある。 */
 export const codex = {
   id: 'codex',
@@ -120,9 +133,13 @@ export const codex = {
   open(input, event, { home }) {
     if (isHeadless(input.transcript_path)) return false
     const dir = sessionsDir(home)
+    // 引数なしで起動した codex は、常駐の `codex app-server` にセッションを任せる。フックはその子として動くので、
+    // 環境変数は、最初に常駐のプロセスを起動した端末のもの。プロセスも、セッションが終わっても生き続ける
+    const process = findAncestor([codex.command])
+    const daemon = process !== null && isDaemon(processArgs(process.pid))
     if (event === 'end') forget(dir, input.session_id)
-    else remember(dir, input.session_id, findAncestor([codex.command]))
-    return { name: null }
+    else remember(dir, input.session_id, daemon ? null : process)
+    return { name: null, detached: daemon }
   },
   aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),
 }

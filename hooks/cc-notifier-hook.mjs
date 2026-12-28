@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { actorOf, addWaiting, backendUrl, buildEvent, clearWaiting, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
+import { actorOf, addWaiting, backendUrl, buildEvent, clearWaiting, clearWaitingAtStop, clip, loadConfig, readWaiting, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -96,6 +96,9 @@ async function main() {
     } else {
       restore = answered
     }
+  } else if ((event === 'stop' || event === 'fail') && !stoppedByUser(input)) {
+    // 本人の次の入力まで続く確認待ち（答えを待たずに終わる質問）があるあいだは、手番の終わりを送らない
+    if (clearWaitingAtStop(marker, waiting)) return
   } else {
     clearWaiting(marker)
   }
@@ -108,7 +111,7 @@ async function main() {
     env: process.env,
     config,
     name: session.name,
-    workspace: hurried ? null : workspaceTitle(process.env),
+    workspace: hurried || session.detached ? null : workspaceTitle(process.env),
     alive: aliveSessionIds(where),
     message,
     seconds: event === 'stop' ? agent.turnSeconds(input, at) : null,

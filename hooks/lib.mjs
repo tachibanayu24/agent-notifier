@@ -63,7 +63,9 @@ export function backendUrl(config) {
  */
 export function answeredIndex(waiting, input) {
   const actor = actorOf(input)
-  return (waiting ?? []).findIndex((w) => (w.actor === null || w.actor === actor) && (w.tool === '' || w.tool === input?.tool_name))
+  return (waiting ?? []).findIndex(
+    (w) => !w.untilPrompt && (w.actor === null || w.actor === actor) && (w.tool === '' || w.tool === input?.tool_name),
+  )
 }
 
 export const answered = (waiting, input) => answeredIndex(waiting, input) >= 0
@@ -90,11 +92,12 @@ export function readWaiting(dir) {
       continue // ほかのフックが消した
     }
     try {
-      const { actor, tool, message } = JSON.parse(text)
+      const { actor, tool, message, untilPrompt } = JSON.parse(text)
       waiting.push({
         actor: typeof actor === 'string' ? actor : null,
         tool: typeof tool === 'string' ? tool : '',
         message: typeof message === 'string' ? message : null,
+        untilPrompt: untilPrompt === true,
         file,
       })
     } catch {
@@ -106,9 +109,10 @@ export function readWaiting(dir) {
 
 /**
  * 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする。
- * `message` は通知の本文。ほかの待ちに先に答えが出たときに、残った待ちの本文で通知を出し直すのに使う
+ * `message` は通知の本文。ほかの待ちに先に答えが出たときに、残った待ちの本文で通知を出し直すのに使う。
+ * `untilPrompt` は、ツールが終わっても手番が終わっても答えが出ておらず、本人の次の入力まで待ちが続くもの
  */
-export function addWaiting(dir, { actor, tool, message = null }) {
+export function addWaiting(dir, { actor, tool, message = null, untilPrompt = false }) {
   try {
     mkdirSync(dir, { recursive: true })
   } catch {
@@ -118,7 +122,7 @@ export function addWaiting(dir, { actor, tool, message = null }) {
   }
   const path = join(dir, `${Date.now()}-${process.pid}.json`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool, message }))
+  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool, message, ...(untilPrompt ? { untilPrompt } : {}) }))
   renameSync(`${path}.tmp`, path)
 }
 
@@ -148,6 +152,20 @@ export function takeWaiting(dir, waiting, input) {
 }
 
 export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
+
+/**
+ * 手番が終わったときに、確認待ちを片付ける。本人の次の入力まで続く待ち（`untilPrompt`）が残っていれば true。
+ * 残っているあいだは、手番の終わりを送らない（端末が確認待ちの通知を消してしまう）。
+ */
+export function clearWaitingAtStop(dir, waiting) {
+  const kept = (waiting ?? []).filter((w) => w.untilPrompt && w.file !== null)
+  if (kept.length === 0) {
+    clearWaiting(dir)
+    return false
+  }
+  for (const w of waiting) if (!kept.includes(w)) rmSync(join(dir, w.file), { force: true })
+  return true
+}
 
 /** 会話記録の末尾。読めなければ null。 */
 export function readTail(path) {
@@ -316,6 +334,15 @@ function processInfo(pid) {
   })
   const found = /^\s*(\d+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)\s+(.+?)\s*$/.exec(out)
   return found ? { ppid: Number(found[1]), procStart: found[2], command: basename(found[3]) } : null
+}
+
+/** プロセスの引数を含むコマンドライン。聞けなければ空文字 */
+export function processArgs(pid, run = execFileSync) {
+  try {
+    return run('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
 }
 
 /**

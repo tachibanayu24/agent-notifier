@@ -34,7 +34,7 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
     }
     ```
 
-3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PreToolUse`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 8 つを足す。形は上と同じで、コマンドの最後にエージェントの名前（`codex`）を付ける。名前を省くと Claude Code として扱う。`PreToolUse` は本人への質問を拾うためのもので、`"matcher": "^request_user_input$"` を付けて、ほかのツールでは呼ばれないようにする
+3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PreToolUse`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 8 つを足す。形は上と同じで、コマンドの最後にエージェントの名前（`codex`）を付ける。名前を省くと Claude Code として扱う。`PreToolUse` は本人への質問を拾うためのもので、`"matcher": "^request_user_input(_async)?$"` を付けて、ほかのツールでは呼ばれないようにする
 
     ```json
     "Stop": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs codex", "timeout": 10 }] }]
@@ -59,6 +59,8 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 - 目印は、待ち 1 件を 1 ファイルにして、待っているサブエージェントとツールの名前を書く（並んで動くフックが、互いの待ちを上書きしないため）。同じツールが、同じところ（本体か、同じサブエージェント）で動いたら、その待ちを 1 件外す。待ちが 1 件も無くなったときだけ、再開として送る。まだ待ちが残っていて、通知に出ている本文が答えの出た待ちのものなら、残っている待ちの本文で確認待ちを送り直す。再開が届かなかったら目印を戻し、次のツールの実行でもう一度送る
 - バックエンドに届かなかった出来事（つながらない、5xx）は、もう 1 回だけ送る。それでも届かなければ、あきらめる
 - 送り先は `https://` だけ（共有シークレットを平文で流さないため）。このマシン自身（`http://localhost`、`http://127.0.0.1`）は例外
+- Codex の質問のツールには、答えを待つもの（`request_user_input`）と、質問を出してすぐ終わるもの（`request_user_input_async`）がある。後者は、ツールが終わっても手番が終わっても答えが出ていないので、本人の次の入力まで確認待ちのままにし、その手番の終わりは送らない
+- 引数なしで起動した `codex` は、常駐の `codex app-server` の下でフックを呼ぶ。環境変数が別の端末のものなので、ワークスペースの名前は付けず（題はディレクトリ名になる）、プロセスからセッションの生死を決めない
 - サブエージェントのフック（`agent_id` が付く）は、確認待ちとその答えだけを送る。サブエージェントが指示を受けた、終わった、失敗した、は、セッションの手番の始まりや終わりではない
 - 出来事には、フックが呼ばれた時刻を付ける。バックエンドは、この時刻の順に反映する
 - セッションの名前は `~/.claude/sessions/*.json` から、ワークスペースの名前は `cmux workspace list --json` から取る

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { codex, eventFor, isHeadless, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
+import { codex, eventFor, isDaemon, isHeadless, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
 import { aliveTrackedSessionIds, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
 
@@ -280,6 +280,41 @@ test('サブエージェントが指示を受けても、ほかのサブエー�
   ])
   assert.deepEqual(received.map((b) => b.event), ['wait'])
   assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor), ['a'])
+})
+
+test('答えを待たずに終わる質問は、本人の次の入力まで確認待ちのままにする', async (t) => {
+  // 0.180.0 の既定のモデルは request_user_input_async を使う。質問を出すとツールも手番も終わる
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const ask = { ...base, tool_name: 'request_user_input_async', tool_input: { questions: [{ title: 'どちらにしますか' }] } }
+  await run([
+    { ...ask, hook_event_name: 'PreToolUse' },
+    { ...ask, hook_event_name: 'PostToolUse', tool_response: { accepted: true } },
+    { ...base, hook_event_name: 'Stop', last_assistant_message: '質問しました' },
+  ])
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'どちらにしますか']])
+  assert.equal(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).length, 1)
+  await run([{ ...base, hook_event_name: 'UserPromptSubmit' }, { ...base, hook_event_name: 'Stop' }])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'prompt', 'stop'])
+  assert.equal(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')), null)
+})
+
+test('答えを待たずに終わる質問のあとに本人が止めたら、確認待ちを解除する', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([
+    { ...base, hook_event_name: 'PreToolUse', tool_name: 'request_user_input_async', tool_input: { questions: [{ title: 'q' }] } },
+    { ...base, hook_event_name: 'Interrupt' },
+  ])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'stop'])
+})
+
+test('常駐の app-server を見分ける', () => {
+  assert.equal(isDaemon('/opt/homebrew/bin/codex app-server --listen unix://x'), true)
+  assert.equal(isDaemon('codex app-server'), true)
+  assert.equal(isDaemon('codex -c model=x'), false)
+  assert.equal(isDaemon('codex resume my-app-server-notes'), false)
+  assert.equal(isDaemon(''), false)
 })
 
 test('codex exec は送らない', async (t) => {
