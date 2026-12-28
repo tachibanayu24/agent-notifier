@@ -66,7 +66,7 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 - セッションの名前は `~/.claude/sessions/*.json` から、ワークスペースの名前は `cmux workspace list --json` から取る
 - Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、エージェントごとの生きているセッションを付けて送る。Codex のプロセスを見つけられなかったセッションは、終わりの出来事が届くまで（出来事が 7 日届かなければそこまで）、生きているものとして送る
 - `codex exec` は、会話記録の 1 行目にある起動のしかた（`source`、`originator`）で見分けて、送らない。会話記録を読めないセッションは、人が向き合っているものとして送る
-- `claude -p` と Agent SDK は、セッションのファイルの `entrypoint`（`sdk-cli` など）で見分けて、送らない（`kind` は、`claude -p` でも `interactive` になる）
+- `claude -p` と Agent SDK は、セッションのファイルの `entrypoint`（`sdk-cli` など）で見分けて、送らない（`kind` は、`claude -p` でも `interactive` になる）。Remote Control につながっているセッションは、`entrypoint` が何であっても送る
 - Claude Code のセッションの一覧は `~/.claude/sessions/` から読む。`CLAUDE_CONFIG_DIR` で別のディレクトリを使ったことがあれば、それも読む（使ったディレクトリは `~/.cache/cc-notifier/claude-config-dirs/` に書き残す）
 - Codex のセッションには名前と開く URL を付けない。通知をタップするとアプリが開く
 - Claude Code の通知をタップしたときに開く URL は、環境変数 `CLAUDE_CODE_BRIDGE_SESSION_ID`（Remote Control につながっているときだけ入る）から作る

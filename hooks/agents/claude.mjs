@@ -149,7 +149,9 @@ export const claude = {
     // `claude -p` や Agent SDK のような、人が向き合っていないセッションは知らせない。
     // 起動のしかたは `sdk-cli`、`sdk-ts` のように届く。バックグラウンドのセッション（kind が bg）は、本人の答えを待つので知らせる
     const entrypoint = session?.entrypoint ?? where.env.CLAUDE_CODE_ENTRYPOINT ?? ''
-    return entrypoint.startsWith('sdk') ? false : { name: session?.name ?? null }
+    // Remote Control につながっているセッション（スマホから始めたものを含む）は、起動のしかたが何であっても、本人が向き合っている
+    const remote = Boolean(session?.bridgeSessionId || where.env.CLAUDE_CODE_BRIDGE_SESSION_ID)
+    return entrypoint.startsWith('sdk') && !remote ? false : { name: session?.name ?? null }
   },
   aliveSessionIds: aliveIn,
 }

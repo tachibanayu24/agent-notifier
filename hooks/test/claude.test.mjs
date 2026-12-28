@@ -344,6 +344,16 @@ test('人が向き合っていないセッションは送らない', async (t) =
   assert.equal(received.length, 0)
 })
 
+test('Remote Control につながっているセッションは、起動のしかたが sdk でも送る', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
+  writeFileSync(join(tmp, '.claude/sessions/1.json'), JSON.stringify({ sessionId: 's1', kind: 'interactive', entrypoint: 'sdk-cli', bridgeSessionId: 'session_01X', pid: process.pid }))
+  await runHook({ hook_event_name: 'Stop', session_id: 's1', cwd: '/x' }, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['stop'])
+})
+
 test('バックグラウンドのセッションは、本人の答えを待つので送る', async (t) => {
   const { server, received, port } = await receiver()
   t.after(() => server.close())
