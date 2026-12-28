@@ -8,7 +8,7 @@ import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { codex, eventFor, isHeadless, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
-import { aliveTrackedSessionIds, findAncestor, readWaiting, remember } from '../lib.mjs'
+import { aliveTrackedSessionIds, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -244,6 +244,28 @@ test('同時に届いた確認待ちを、互いに上書きしない', async (t
   await Promise.all(['a', 'b', 'c', 'd'].map((id) => hook(wait(id))))
   assert.equal(received.length, 4)
   assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor).sort(), ['a', 'b', 'c', 'd'])
+})
+
+test('前のバージョンのフックが書き残したセッションを引き継ぐ', () => {
+  const old = join(tmp, '.cache/cc-notifier/codex-sessions')
+  mkdirSync(old, { recursive: true })
+  writeFileSync(join(old, 's1.json'), JSON.stringify({ sessionId: 's1', pid: process.pid, procStart: null }))
+  assert.deepEqual(codex.aliveSessionIds({ home: tmp, env: {} }), ['s1'])
+  assert.ok(existsSync(join(tmp, '.cache/cc-notifier/sessions/codex/s1.json')))
+})
+
+test('同じツールの確認待ち 2 件に、同時に答えが出ても、どちらも外す', () => {
+  const dir = join(tmp, 'waiting/s1')
+  for (const name of ['1-1.json', '2-2.json']) {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, name), JSON.stringify({ actor: '', tool: 'Bash' }))
+  }
+  // 2 つのフックが、同じ一覧を読んでから外しにいく
+  const seen = readWaiting(dir)
+  const input = { tool_name: 'Bash' }
+  assert.deepEqual([takeWaiting(dir, seen, input)?.file, takeWaiting(dir, seen, input)?.file], ['1-1.json', '2-2.json'])
+  assert.equal(takeWaiting(dir, seen, input), null)
+  assert.equal(readWaiting(dir), null)
 })
 
 test('codex exec は送らない', async (t) => {

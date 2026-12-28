@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { addWaiting, answeredIndex, backendUrl, buildEvent, clearWaiting, loadConfig, readWaiting, removeWaiting, workspaceTitle } from './lib.mjs'
+import { addWaiting, backendUrl, buildEvent, clearWaiting, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -24,13 +24,19 @@ async function readStdin() {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+/** フックが始まってから終わるまでの長さの上限（ミリ秒）。エージェントは、登録された期限（10 秒）でフックを打ち切る */
+const BUDGET_MS = 9000
+
 /**
  * バックエンドへ送る。届かなかったとき（つながらない、5xx）は、`timeouts` の数だけ試す。
- * 確認待ちは、送れないと、本人が気づくまで次の出来事が起きない
+ * 確認待ちは、送れないと、本人が気づくまで次の出来事が起きない。
+ * `deadline` を過ぎる送信はしない（打ち切られると、黙って成功で終わることも、目印を戻すこともできない）
  */
-async function post(url, secret, body, timeouts) {
+async function post(url, secret, body, timeouts, deadline) {
   let res = null
-  for (const timeout of timeouts) {
+  for (const limit of timeouts) {
+    const timeout = Math.min(limit, deadline - Date.now())
+    if (timeout < 500) break
     try {
       res = await fetch(`${url}/v1/events`, {
         method: 'POST',
@@ -70,11 +76,10 @@ async function main() {
   if (event === 'wait') {
     addWaiting(marker, agent.waitingFor(input))
   } else if (event === 'resume') {
-    answered = waiting[answeredIndex(waiting, input)]
-    removeWaiting(marker, answered.file)
+    answered = takeWaiting(marker, waiting, input)
     // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
     // 外してから読み直す（同時に答えが出たときに、どちらのフックも送らずに終わらないように）
-    if (readWaiting(marker)) return
+    if (!answered || readWaiting(marker)) return
   } else {
     clearWaiting(marker)
   }
@@ -92,7 +97,7 @@ async function main() {
     message: agent.messageFor(input, event),
     seconds: event === 'stop' ? agent.turnSeconds(input, at) : null,
   })
-  const res = await post(url, config.CC_NOTIFIER_SHARED_SECRET, body, hurried ? [2000] : [4000, 3000])
+  const res = await post(url, config.CC_NOTIFIER_SHARED_SECRET, body, hurried ? [2000] : [4000, 3000], at + BUDGET_MS)
   // 再開が届かなかったら、目印を戻す。次のツールの実行でもう一度送る
   if (answered && !res?.ok) addWaiting(marker, answered)
 }

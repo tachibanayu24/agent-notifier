@@ -96,6 +96,18 @@ test('行の無いセッションに再開が先に届いたら、その前の�
   assert.equal((await applyEvent(db, event('a', 'wait', 10), 100)).applied, true)
 })
 
+test('送り直された同じ出来事は、反映しない', async () => {
+  // フックは、応答を受け取れなかった出来事を送り直す。確認待ちの通知を 2 回出さない
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 1), 100)
+  assert.equal((await applyEvent(db, event('a', 'wait', 2), 100)).applied, true)
+  assert.deepEqual(await applyEvent(db, event('a', 'wait', 2), 100), { state: null, applied: false, changed: false, ended: [] })
+  assert.deepEqual(states(db), { a: 'waiting' })
+  // 終わりの送り直しも同じ
+  assert.equal((await applyEvent(db, event('a', 'end', 3), 100)).applied, true)
+  assert.equal((await applyEvent(db, event('a', 'end', 3), 100)).applied, false)
+})
+
 test('終わったセッションの記録は、1 日たったら消す', async () => {
   const db = database()
   const DAY = 24 * 3600 * 1000

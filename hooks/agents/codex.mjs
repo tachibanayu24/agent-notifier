@@ -5,12 +5,31 @@
 // - 本人への質問には専用のフックが無いので、質問のツールが動く前の PreToolUse で拾う
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
-import { closeSync, openSync, readSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'request_user_input'
+
+/**
+ * 動いているセッションを書き残すディレクトリ。
+ * 前のバージョンのフックは別の場所に書いていた。そのまま読まなくなると、動いているセッションが落ちたものとして消されるので、引き継ぐ
+ */
+function sessionsDir(home) {
+  const dir = trackedDir(home, 'codex')
+  const old = join(home, '.cache/cc-notifier/codex-sessions')
+  if (!existsSync(dir) && existsSync(old)) {
+    try {
+      mkdirSync(dirname(dir), { recursive: true })
+      renameSync(old, dir)
+    } catch {
+      // 同時に動くほかのフックが先に移した
+    }
+  }
+  return dir
+}
 
 /** フックの入力が表す出来事の名前。送らないものは null。`waiting` は lib.mjs の commonEventFor と同じ。 */
 export function eventFor(input, waiting) {
@@ -100,10 +119,10 @@ export const codex = {
   hurried: (input) => input.hook_event_name === 'Interrupt' || input.hook_event_name === 'SessionEnd',
   open(input, event, { home }) {
     if (isHeadless(input.transcript_path)) return false
-    const dir = trackedDir(home, codex.id)
+    const dir = sessionsDir(home)
     if (event === 'end') forget(dir, input.session_id)
     else remember(dir, input.session_id, findAncestor([codex.command]))
     return { name: null }
   },
-  aliveSessionIds: ({ home }) => aliveTrackedSessionIds(trackedDir(home, codex.id)),
+  aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),
 }

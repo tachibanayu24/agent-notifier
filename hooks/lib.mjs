@@ -1,7 +1,7 @@
 // どのエージェントにも共通の部品。エージェントごとに違うところは agents/ に置く。
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, join } from 'node:path'
 
@@ -114,15 +114,29 @@ export function addWaiting(dir, { actor, tool }) {
   renameSync(`${path}.tmp`, path)
 }
 
-/** 確認待ちを 1 件外す。`file` は readWaiting が返したもの */
-export function removeWaiting(dir, file) {
-  if (file === null) return rmSync(dir, { force: true })
-  rmSync(join(dir, file), { force: true })
-  try {
-    rmdirSync(dir)
-  } catch {
-    // ほかの待ちが残っている
+/**
+ * この入力のツールが動いたことで答えが出た確認待ちを、1 件外して返す。外せるものが無ければ null。
+ * 並んで動くフックが同じ待ちを選んだときは、消せたほうだけがその待ちを取り、もう一方は次の候補を取る
+ * （同じところが同じツールで 2 件待っていて、2 件の答えが同時に出たときに、1 件が残らないように）。
+ */
+export function takeWaiting(dir, waiting, input) {
+  const rest = [...(waiting ?? [])]
+  for (let i = answeredIndex(rest, input); i >= 0; i = answeredIndex(rest, input)) {
+    const [entry] = rest.splice(i, 1)
+    try {
+      // 前のバージョンのフックが書いた目印は、ファイルが 1 つだけ
+      unlinkSync(entry.file === null ? dir : join(dir, entry.file))
+    } catch {
+      continue // ほかのフックが先に取った
+    }
+    try {
+      if (entry.file !== null) rmdirSync(dir)
+    } catch {
+      // ほかの待ちが残っている
+    }
+    return entry
   }
+  return null
 }
 
 export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })

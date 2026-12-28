@@ -62,7 +62,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
   // 前の内容の読み取りも、書き込みと同じバッチ（1 つのトランザクション）に入れる。
   // 別々に読むと、同時に届いた出来事どうしで、変わったかどうかを見誤る
   const writes: Statement[] = [
-    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine FROM sessions WHERE session_id = ?').bind(event.session_id),
+    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine, event_at FROM sessions WHERE session_id = ?').bind(event.session_id),
   ]
   if (state === null) {
     writes.push(
@@ -137,8 +137,10 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
 
   const results = await db.batch(writes)
   type Shown = Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine'>
-  const current = ((results[0]?.results ?? [])[0] as Shown | undefined) ?? null
-  const applied = ids(results[1]).length > 0
+  const current = ((results[0]?.results ?? [])[0] as (Shown & { event_at: number }) | undefined) ?? null
+  // フックは、応答を受け取れなかった出来事を送り直す。同じ出来事を 2 回反映して、通知を 2 回出さない
+  const repeated = current !== null && current.event_at === at && current.state === state
+  const applied = ids(results[1]).length > 0 && !repeated
   const ended = [...(state === null && applied ? [event.session_id] : []), ...removals.flatMap((i) => ids(results[i]))]
   const shown = (row: Shown) => JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine])
   const changed =

@@ -179,7 +179,8 @@ async function alertSilentMachines(env: Bindings): Promise<void> {
       .bind(now, row.machine, row.seen_at)
       .run()
     if (marked.meta.changes === 0) continue
-    if ((await notify(env, downNotification(row, now))) > 0) continue
+    const sent = await notify(env, downNotification(row, now)).catch(() => 0)
+    if (sent > 0) continue
     // 1 台にも送れなかったら印を戻して、次の見回りでもう一度通知する。印だけが残ると、1 日のあいだ気づけない
     await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1 WHERE machine = ?2 AND alerted_at = ?3')
       .bind(row.alerted_at, row.machine, now)
