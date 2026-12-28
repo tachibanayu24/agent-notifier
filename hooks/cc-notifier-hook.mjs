@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { actorOf, addWaiting, backendUrl, buildEvent, clearWaiting, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
+import { actorOf, addWaiting, backendUrl, buildEvent, clearOwnWaiting, clearWaiting, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -96,6 +96,10 @@ async function main() {
     } else {
       restore = answered
     }
+  } else if (event === 'stop' || event === 'fail') {
+    // 本体の手番が終わっても、サブエージェントが答えを待っているあいだは、確認待ちのままにする。
+    // 手番の終わりを送ると、端末が確認待ちの通知を消す
+    if (clearOwnWaiting(marker, waiting)) return
   } else {
     clearWaiting(marker)
   }

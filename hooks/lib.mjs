@@ -149,6 +149,21 @@ export function takeWaiting(dir, waiting, input) {
 
 export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
 
+/**
+ * セッションの本体の確認待ちを外し、サブエージェントの確認待ちが残っているかを返す。
+ * 本体の手番が終わっても、動き続けているサブエージェントが本人の答えを待っていることがある。
+ * 誰が待っているか分からない待ち（actor が null）は、本体のものとして外す。
+ */
+export function clearOwnWaiting(dir, waiting) {
+  const others = (waiting ?? []).filter((w) => w.actor !== null && w.actor !== '' && w.file !== null)
+  if (others.length === 0) {
+    clearWaiting(dir)
+    return false
+  }
+  for (const w of waiting) if (!others.includes(w)) rmSync(join(dir, w.file), { force: true })
+  return true
+}
+
 /** 会話記録の末尾。読めなければ null。 */
 export function readTail(path) {
   try {

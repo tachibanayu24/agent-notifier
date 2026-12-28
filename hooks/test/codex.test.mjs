@@ -282,6 +282,22 @@ test('サブエージェントが指示を受けても、ほかのサブエー�
   assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor), ['a'])
 })
 
+test('本体の手番が終わっても、サブエージェントが答えを待っているあいだは、確認待ちのままにする', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const bash = { ...base, tool_name: 'Bash', tool_input: {} }
+  await run([
+    { ...bash, hook_event_name: 'PermissionRequest' },
+    { ...bash, hook_event_name: 'PermissionRequest', agent_id: 'a' },
+    { ...base, hook_event_name: 'Stop', last_assistant_message: '終わり' },
+  ])
+  // 手番の終わりを送ると、端末が確認待ちの通知を消す
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait'])
+  assert.deepEqual(readWaiting(join(tmp, '.cache/cc-notifier/waiting/s1')).map((w) => w.actor), ['a'])
+  await run([{ ...bash, hook_event_name: 'PostToolUse', agent_id: 'a' }, { ...base, hook_event_name: 'Stop' }])
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'resume', 'stop'])
+})
+
 test('codex exec は送らない', async (t) => {
   const { received, run } = await setup(t)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta('exec', 'codex_exec')) }
