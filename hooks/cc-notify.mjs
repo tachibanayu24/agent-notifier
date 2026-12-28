@@ -4,10 +4,11 @@
 //
 // 設定はフックと同じ ~/.config/cc-notifier/env。フックと違い、届かなかったことを呼んだ側が
 // 知る必要があるので、失敗は標準エラーに出して終了コード 1 で終わる。
-// 無人のセッション（`claude -p`）や、Claude Code の外からも送れる。
+// 無人のセッション（`claude -p`、`codex exec`）や、エージェントの外からも送れる。
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { callingAgent } from './agents/index.mjs'
 import { buildHelp, loadConfig, workspaceTitle } from './lib.mjs'
 
 const USAGE = '使い方: cc-notify help <呼ぶ理由>'
@@ -28,7 +29,7 @@ async function main() {
     fail('送り先の設定（~/.config/cc-notifier/env）がありません。通知は送っていません')
   }
 
-  const body = buildHelp(message, { env: process.env, config, cwd: process.cwd(), workspace: workspaceTitle(process.env) })
+  const body = buildHelp(message, { agent: callingAgent(process.env), env: process.env, config, cwd: process.cwd(), workspace: workspaceTitle(process.env) })
   let res
   try {
     res = await fetch(`${config.CC_NOTIFIER_BACKEND_URL.replace(/\/+$/, '')}/v1/help`, {

@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import {
-  aliveCodexSessionIds, codexEventFor, codexProcess, codexTurnSeconds, isHeadless, permissionMessage, remember,
-} from '../codex.mjs'
+import { eventFor, isHeadless, permissionMessage, turnSeconds } from '../agents/codex.mjs'
+import { aliveSessionIds } from '../agents/index.mjs'
+import { aliveTrackedSessionIds, findAncestor, remember } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -27,7 +27,7 @@ function transcript(...entries) {
   writeFileSync(path, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
   return path
 }
-const of = (hook_event_name, waiting = null, extra = {}) => codexEventFor({ hook_event_name, ...extra }, waiting)
+const of = (hook_event_name, waiting = null, extra = {}) => eventFor({ hook_event_name, ...extra }, waiting)
 
 test('フックの種類ごとに、送る出来事が決まる', () => {
   assert.equal(of('SessionStart', null, { source: 'startup' }), 'start')
@@ -55,15 +55,15 @@ test('確認待ちの本文は、求めている理由、コマンド、ツー�
 
 test('手番の長さは、同じ手番の始まりから数える', () => {
   const transcript_path = transcript(meta(), started('t1', 900), started('t2', 300))
-  assert.equal(codexTurnSeconds({ transcript_path, turn_id: 't1' }, NOW), 900)
-  assert.equal(codexTurnSeconds({ transcript_path, turn_id: 't2' }, NOW), 300)
-  assert.equal(codexTurnSeconds({ transcript_path, turn_id: 'none' }, NOW), null)
-  assert.equal(codexTurnSeconds({ transcript_path: null }, NOW), null)
+  assert.equal(turnSeconds({ transcript_path, turn_id: 't1' }, NOW), 900)
+  assert.equal(turnSeconds({ transcript_path, turn_id: 't2' }, NOW), 300)
+  assert.equal(turnSeconds({ transcript_path, turn_id: 'none' }, NOW), null)
+  assert.equal(turnSeconds({ transcript_path: null }, NOW), null)
 })
 
 test('本人が止めた手番は、長くても通知しない', () => {
   const transcript_path = transcript(meta(), started('t1', 900))
-  assert.equal(codexTurnSeconds({ hook_event_name: 'Interrupt', transcript_path, turn_id: 't1' }, NOW), 0)
+  assert.equal(turnSeconds({ hook_event_name: 'Interrupt', transcript_path, turn_id: 't1' }, NOW), 0)
 })
 
 test('codex exec を、人が向き合っていないセッションとして見分ける', () => {
@@ -72,23 +72,36 @@ test('codex exec を、人が向き合っていないセッションとして見
   assert.equal(isHeadless(null), false)
 })
 
-test('フックを起動した Codex のプロセスを、親をたどって探す', () => {
+test('フックを起動したエージェントのプロセスを、親をたどって探す', () => {
   const tree = {
     30: { ppid: 20, procStart: 'x', command: 'sh' },
     20: { ppid: 10, procStart: 'Fri Dec 25 00:15:20 2026', command: 'codex' },
+    10: { ppid: 1, procStart: 'y', command: 'claude' },
   }
-  assert.deepEqual(codexProcess(30, (pid) => tree[pid] ?? null), { pid: 20, procStart: 'Fri Dec 25 00:15:20 2026' })
-  assert.equal(codexProcess(99, (pid) => tree[pid] ?? null), null)
-  assert.equal(codexProcess(30, () => { throw new Error('no ps') }), null)
+  const ask = (pid) => tree[pid] ?? null
+  assert.deepEqual(findAncestor(['codex'], { pid: 30, ask }), { command: 'codex', pid: 20, procStart: 'Fri Dec 25 00:15:20 2026' })
+  assert.equal(findAncestor(['claude', 'codex'], { pid: 30, ask }).command, 'codex')
+  assert.equal(findAncestor(['claude'], { pid: 30, ask }).pid, 10)
+  assert.equal(findAncestor(['claude'], { pid: 30, ask, depth: 2 }), null)
+  assert.equal(findAncestor(['codex'], { pid: 99, ask }), null)
+  assert.equal(findAncestor(['codex'], { pid: 30, ask: () => { throw new Error('no ps') } }), null)
 })
 
 test('生きているセッションだけを返し、落ちたセッションのファイルは捨てる', () => {
   const dir = join(tmp, 'sessions')
-  assert.deepEqual(aliveCodexSessionIds(dir), [])
+  assert.deepEqual(aliveTrackedSessionIds(dir), [])
   remember(dir, 'live', { pid: 1, procStart: 'Fri Dec 25 00:15:20 2026' })
   remember(dir, 'dead', { pid: 2, procStart: 'Fri Dec 25 00:15:20 2026' })
-  assert.deepEqual(aliveCodexSessionIds(dir, () => new Map([[1, null]])), ['live'])
+  remember(dir, 'unknown', null)
+  assert.deepEqual(aliveTrackedSessionIds(dir, () => new Map([[1, null]])), ['live'])
   assert.deepEqual(readdirSync(dir), ['live.json'])
+})
+
+test('どれかのエージェントの一覧が読めなければ、生きているセッションは分からないとする', () => {
+  // Claude Code のセッションのディレクトリが無い
+  assert.equal(aliveSessionIds(tmp), null)
+  mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
+  assert.deepEqual(aliveSessionIds(tmp), [])
 })
 
 // ---- 実際にフックを動かす ----
@@ -149,7 +162,8 @@ test('始まりから終わりまでを送り、動いているあいだだけ�
   assert.equal(received[4].message, '終わりました')
   // 起動した側の Claude Code のセッションを開かせない
   assert.ok(received.every((b) => b.url === null))
-  assert.ok(!existsSync(join(tmp, '.cache/cc-notifier/codex-sessions/s1.json')))
+  assert.ok(received.every((b) => b.agent === 'codex'))
+  assert.ok(!existsSync(join(tmp, '.cache/cc-notifier/sessions/codex/s1.json')))
 })
 
 test('codex exec は送らない', async (t) => {
@@ -162,7 +176,7 @@ test('codex exec は送らない', async (t) => {
 test('Claude Code の出来事にも、動いている Codex のセッションを付ける', async (t) => {
   const { received, run } = await setup(t)
   await run([{ session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), hook_event_name: 'SessionStart' }])
-  const path = join(tmp, '.cache/cc-notifier/codex-sessions/s1.json')
+  const path = join(tmp, '.cache/cc-notifier/sessions/codex/s1.json')
   // 起動したものは終わっているので、このテストのプロセスに書き換えて、動いていることにする
   writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), pid: process.pid, procStart: '' }))
   await new Promise((resolve) => {

@@ -31,7 +31,7 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
     }
     ```
 
-3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 7 つを足す。形は上と同じで、コマンドの最後に `codex` を付ける
+3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 7 つを足す。形は上と同じで、コマンドの最後にエージェントの名前（`codex`）を付ける。名前を省くと Claude Code として扱う
 
     ```json
     "Stop": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs codex", "timeout": 10 }] }]
@@ -52,7 +52,7 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 - どのフックで何を送るかは、リポジトリの [README.md](../README.md) の表のとおり
 - PostToolUse はツールの実行のたびに呼ばれる。確認待ちの目印（`~/.cache/cc-notifier/waiting/<セッション ID>`）が無ければ、何も読まずに終わる
 - セッションの名前は `~/.claude/sessions/*.json` から、ワークスペースの名前は `cmux workspace list --json` から取る
-- Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/codex-sessions/` に書く。どちらのエージェントの出来事にも、両方の生きているセッションを付けて送る
+- Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、すべてのエージェントの生きているセッションを付けて送る
 - `codex exec` は、会話記録の 1 行目にある起動のしかた（`source`）で見分けて、送らない
 - Codex のセッションには名前と開く URL を付けない。通知をタップするとアプリが開く
 - Claude Code の通知をタップしたときに開く URL は、環境変数 `CLAUDE_CODE_BRIDGE_SESSION_ID`（Remote Control につながっているときだけ入る）から作る
@@ -63,9 +63,19 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 cc-notify help "本番の DB に書く許可が要ります"
 ```
 
-- マシン名、いまのディレクトリ、cmux のワークスペースの名前、セッションの ID（`CLAUDE_CODE_SESSION_ID`、無ければ `CODEX_SESSION_ID`）、開く URL を付けて送る
+- マシン名、呼んだエージェント、いまのディレクトリ、cmux のワークスペースの名前、セッションの ID（`CLAUDE_CODE_SESSION_ID`、`CODEX_SESSION_ID`）、開く URL を付けて送る
+- エージェントが別のエージェントを起動していると、環境変数は両方のものが残る。そのときは、親のプロセスをたどって、近いほうのエージェントのセッションとして送る
 - 送れたら「本人に通知しました（1 台）」と出す。送れなかったら、理由を標準エラーに出して終了コード 1 で終わる（フックと違い、届かなかったことを呼んだ側が知る必要がある）
 - 人が向き合っていないセッション（`claude -p`）からも送れる
+
+## 構成
+
+| ファイル | 中身 |
+|---|---|
+| `cc-notifier-hook.mjs`、`cc-notify.mjs` | 入口 |
+| `lib.mjs` | どのエージェントにも共通の部品（設定、送る内容、動いているセッションの一覧、プロセス） |
+| `agents/index.mjs` | 対応しているエージェントの一覧と、エージェントの定義の項目 |
+| `agents/claude.mjs`、`agents/codex.mjs` | エージェントごとの定義 |
 
 ## 確かめる
 

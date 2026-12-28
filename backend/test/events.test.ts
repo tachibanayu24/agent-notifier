@@ -4,6 +4,7 @@ import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp
 
 const base: HookEvent = {
   machine: 'MacBook',
+  agent: 'claude',
   session_id: 's1',
   event: 'stop',
   cwd: '/somewhere/factory',
@@ -31,6 +32,7 @@ test('長くかかった手番の終わりは、最後の発言を付けて知�
     body: '3 本ともマージしました。',
     url: 'https://claude.ai/code/session_01X',
     session_id: 's1',
+    agent: 'claude',
   })
 })
 
@@ -92,6 +94,7 @@ test('形の合わない入力は受け付けない', () => {
 test('省かれた項目は null にそろえる', () => {
   assert.deepEqual(parseEvent({ machine: 'm', session_id: 's', event: 'prompt', cwd: '/x', alive: ['s', 3] }), {
     machine: 'm',
+    agent: null,
     session_id: 's',
     event: 'prompt',
     cwd: '/x',
@@ -106,6 +109,7 @@ test('省かれた項目は null にそろえる', () => {
 
 const help: HelpRequest = {
   machine: 'mini',
+  agent: null,
   cwd: '/somewhere/factory',
   workspace: 'Factory kitting',
   session_id: 's1',
@@ -140,10 +144,27 @@ test('本人を呼ぶ通知の本文は、長ければ切る', () => {
 
 test('呼ぶ内容は、マシン、場所、理由がそろっているものだけ受け取る', () => {
   assert.deepEqual(parseHelp({ machine: 'mini', cwd: '/x', message: '理由' }), {
-    machine: 'mini', cwd: '/x', message: '理由', workspace: null, session_id: null, url: null,
+    machine: 'mini', agent: null, cwd: '/x', message: '理由', workspace: null, session_id: null, url: null,
   })
   assert.equal(parseHelp({ machine: 'mini', cwd: '/x' }), null)
   assert.equal(parseHelp({ machine: 'mini', cwd: '/x', message: '  \n ' }), null)
   assert.equal(parseHelp({ cwd: '/x', message: '理由' }), null)
   assert.equal(parseHelp(null), null)
+})
+
+test('エージェントの名前は形だけを見て受け取り、通知に付ける', () => {
+  const raw = { machine: 'm', session_id: 's1', event: 'stop', cwd: '/x' }
+  assert.equal(parseEvent({ ...raw, agent: 'codex' })?.agent, 'codex')
+  assert.equal(parseEvent({ ...raw, agent: 'some-new-agent' })?.agent, 'some-new-agent')
+  assert.equal(parseEvent(raw)?.agent, null)
+  assert.equal(parseEvent({ ...raw, agent: 'Bad Name!' })?.agent, null)
+  assert.equal(notificationFor({ ...base, agent: 'codex' }, 1)?.agent, 'codex')
+  assert.equal('agent' in notificationFor({ ...base, agent: null }, 1)!, false)
+})
+
+test('呼び出しにも、呼んだエージェントを付ける', () => {
+  const help = parseHelp({ machine: 'm', cwd: '/x', message: '理由', agent: 'codex' })!
+  assert.equal(help.agent, 'codex')
+  assert.equal(helpNotification(help, 1).agent, 'codex')
+  assert.equal('agent' in helpNotification(parseHelp({ machine: 'm', cwd: '/x', message: '理由' })!, 1), false)
 })

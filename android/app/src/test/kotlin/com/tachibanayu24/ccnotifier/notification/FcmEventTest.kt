@@ -31,6 +31,14 @@ class FcmEventTest {
     }
 
     @Test
+    fun notifyCarriesTheAgentOfTheSession() {
+        val data = mapOf("type" to "notify", "kind" to "done", "title" to "t", "body" to "b", "url" to "", "session_id" to "s1")
+        assertEquals("codex", (FcmEvent.parse(data + ("agent" to "codex")) as FcmEvent.Notify).agent)
+        assertNull((FcmEvent.parse(data) as FcmEvent.Notify).agent)
+        assertNull((FcmEvent.parse(data + ("agent" to "")) as FcmEvent.Notify).agent)
+    }
+
+    @Test
     fun emptyUrlBecomesNull() {
         val event = FcmEvent.parse(
             mapOf("type" to "notify", "kind" to "done", "title" to "t", "body" to "b", "url" to "", "session_id" to "s1"),

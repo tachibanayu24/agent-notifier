@@ -21,6 +21,8 @@ data class SessionsResponse(
 data class Session(
     @SerialName("session_id") val sessionId: String,
     val machine: String,
+    /** セッションを動かしているエージェント（`claude`、`codex` など）。古いフックが送ったものは null */
+    val agent: String? = null,
     val workspace: String? = null,
     val name: String? = null,
     val cwd: String,

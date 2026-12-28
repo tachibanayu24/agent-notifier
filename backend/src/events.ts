@@ -8,12 +8,14 @@ export type State = 'working' | 'waiting' | 'idle'
 
 export interface HookEvent {
   machine: string
+  /** セッションを動かしているエージェント（`claude`、`codex` など）。フックの agents/ にある `id`。分からなければ null */
+  agent: string | null
   session_id: string
   event: EventName
   cwd: string
   workspace: string | null
   name: string | null
-  /** Claude アプリでこのセッションを開く URL。Remote Control につながっていなければ null */
+  /** スマホでこのセッションを開く URL。開ける先が無ければ null */
   url: string | null
   message: string | null
   /** 本人の最後の入力からの秒数。分からなければ null */
@@ -29,6 +31,10 @@ export const BODY_LIMIT = 300
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value.length > 0 ? value : null
 
+/** エージェントの名前。ここでは一覧を持たず、形だけを見る。エージェントを足すときにバックエンドを変えずに済ませるため */
+const agentId = (value: unknown): string | null =>
+  typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value) ? value : null
+
 export function parseEvent(body: unknown): HookEvent | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
@@ -39,6 +45,7 @@ export function parseEvent(body: unknown): HookEvent | null {
   if (!machine || !session_id || !cwd || !event) return null
   return {
     machine,
+    agent: agentId(b.agent),
     session_id,
     event,
     cwd,
@@ -84,7 +91,7 @@ interface Place {
 const LABELS: Record<Notification['kind'], string> = { done: '[DONE]', wait: '✋ [WAIT]', help: '🆘 [HELP]' }
 
 function titleFor(kind: Notification['kind'], place: Place, machineCount: number): string {
-  const name = place.workspace ?? place.cwd.split('/').filter(Boolean).pop() ?? 'Claude Code'
+  const name = place.workspace ?? place.cwd.split('/').filter(Boolean).pop() ?? place.machine
   const machine = machineCount > 1 ? ` · ${place.machine}` : ''
   return `${LABELS[kind]} ${name}${machine}`
 }
@@ -105,12 +112,15 @@ export function notificationFor(e: HookEvent, machineCount: number): Notificatio
     body: cut(e.message) || (kind === 'done' ? 'DONE' : 'WAIT'),
     url: e.url ?? '',
     session_id: e.session_id,
+    ...(e.agent === null ? {} : { agent: e.agent }),
   }
 }
 
 /** LLM が、本人を呼ぶために自分から送るもの。セッションの状態は変えない */
 export interface HelpRequest {
   machine: string
+  /** 呼んだエージェント。エージェントの外から呼んだときは null */
+  agent: string | null
   cwd: string
   workspace: string | null
   /** 呼んだセッションの ID。セッションの外から呼んだときは null */
@@ -127,7 +137,7 @@ export function parseHelp(body: unknown): HelpRequest | null {
   const cwd = text(b.cwd)
   const message = text(b.message)
   if (!machine || !cwd || !message || cut(message) === '') return null
-  return { machine, cwd, message, workspace: text(b.workspace), session_id: text(b.session_id), url: text(b.url) }
+  return { machine, agent: agentId(b.agent), cwd, message, workspace: text(b.workspace), session_id: text(b.session_id), url: text(b.url) }
 }
 
 export function helpNotification(h: HelpRequest, machineCount: number): Notification {
@@ -137,6 +147,7 @@ export function helpNotification(h: HelpRequest, machineCount: number): Notifica
     body: cut(h.message),
     url: h.url ?? '',
     session_id: h.session_id ?? `help:${h.machine}:${h.cwd}`,
+    ...(h.agent === null ? {} : { agent: h.agent }),
   }
 }
 

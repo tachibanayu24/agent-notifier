@@ -23,6 +23,8 @@ data class WidgetRow(
     val machine: String?,
     val elapsed: String,
     val url: String?,
+    /** エージェントの名前。印は `agentMark` で決める */
+    val agent: String? = null,
 ) {
     /** 2 行目の文言。マシン名とセッション名をつなぐ。どちらも無ければ null */
     val subtitle: String?
@@ -49,6 +51,7 @@ fun buildWidgetRows(res: SessionsResponse): List<WidgetRow> {
         WidgetRow(
             sessionId = s.sessionId,
             state = s.state,
+            agent = s.agent?.takeIf { it.isNotBlank() },
             title = s.workspace?.takeIf { it.isNotBlank() } ?: lastDirName(s.cwd),
             name = s.name?.takeIf { it.isNotBlank() },
             machine = s.machine.takeIf { showMachine },

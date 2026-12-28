@@ -11,7 +11,7 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 | GET | `/health` | 生きているかの確認（認証なし） |
 | POST | `/v1/devices/register` | Android が FCM のトークンを登録する。`{device_id, fcm_token, name}` |
 | POST | `/v1/events` | フックが出来事を送る |
-| POST | `/v1/help` | LLM が本人を呼ぶ。`{machine, cwd, message}`、省けるものは `workspace`、`session_id`、`url` |
+| POST | `/v1/help` | LLM が本人を呼ぶ。`{machine, cwd, message}`、省けるものは `agent`、`workspace`、`session_id`、`url` |
 | GET | `/v1/sessions` | ウィジェットがセッションの一覧を取る |
 | POST | `/v1/usage` | 利用枠を集めるマシンが、契約ごとの利用枠を送る |
 | GET | `/v1/usage` | ウィジェットと、ほかのマシンが利用枠を取る |
@@ -23,6 +23,7 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 ```json
 {
   "machine": "MacBook",
+  "agent": "claude",
   "session_id": "…",
   "event": "stop",
   "cwd": "/path/to/project",
@@ -35,7 +36,9 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 }
 ```
 
-`event` は `start`、`prompt`、`wait`、`resume`、`stop`、`end`。`workspace` 以降は省ける。
+`event` は `start`、`prompt`、`wait`、`resume`、`stop`、`end`。`agent` と、`workspace` 以降は省ける。
+
+`agent` は、セッションを動かしているエージェントの名前（`claude`、`codex`）。バックエンドは一覧を持たず、英小文字、数字、ハイフンの 32 文字までならそのまま保存して返す。
 
 `GET /v1/sessions` の応答。確認待ち、実行中、待機の順に並ぶ。
 
@@ -43,7 +46,7 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 {
   "now": 1797140000000,
   "sessions": [
-    {"session_id": "…", "machine": "MacBook", "workspace": "…", "name": "…", "cwd": "…",
+    {"session_id": "…", "machine": "MacBook", "agent": "claude", "workspace": "…", "name": "…", "cwd": "…",
      "state": "working", "since": 1797139000000, "url": "https://claude.ai/code/session_…"}
   ]
 }
@@ -70,7 +73,7 @@ FCM で送るのは data メッセージだけ。
 
 | `type` | 中身 | 優先度 |
 |---|---|---|
-| `notify` | `kind`、`title`、`body`、`url`、`session_id` | high |
+| `notify` | `kind`、`title`、`body`、`url`、`session_id`、セッションの通知では `agent` | high |
 | `sync` | `session_id`、`state`（`working`、`waiting`、`idle`、`ended`） | normal |
 
 `notify` の `kind` は、済んだもの（`done`）、対応が要るもの（`wait`）、LLM が本人を呼んだもの（`help`）。端末は `kind` ごとに目立たせ方を変える。`session_id` は通知をまとめる単位で、同じ値、同じ `kind` の通知は上書きされ、`done` が届くと同じ値の `wait` が消える（`help` は消えない）。

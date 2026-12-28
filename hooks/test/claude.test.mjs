@@ -6,9 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import {
-  aliveSessionIds, buildEvent, eventFor, findSession, loadConfig, sessionUrl, turnSeconds, turnStartedAt, waitingTool, workspaceTitle,
-} from '../lib.mjs'
+import { claude, eventFor, findSession, turnSeconds, turnStartedAt, waitingTool } from '../agents/claude.mjs'
+import { aliveSessionIds, buildEvent, loadConfig, workspaceTitle } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -157,24 +156,24 @@ test('手番の終わりには、かかった秒数、最後の発言、開く�
   }
   const env = { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X' }
   const got = buildEvent('stop', input, {
+    agent: claude,
     env,
     config: { CC_NOTIFIER_MACHINE: 'MacBook' },
     seconds: turnSeconds(input, NOW),
-    url: sessionUrl(env),
-    session: { name: '通知の実装' },
+    name: '通知の実装',
     workspace: 'Factory kitting',
     alive: ['s1'],
   })
   assert.deepEqual(got, {
-    machine: 'MacBook', session_id: 's1', event: 'stop', cwd: '/x/factory', workspace: 'Factory kitting',
+    machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'stop', cwd: '/x/factory', workspace: 'Factory kitting',
     name: '通知の実装', url: 'https://claude.ai/code/session_01X', message: '終わりました', turn_seconds: 600, alive: ['s1'],
   })
 })
 
 test('Remote Control につながっていなければ、開く先を付けない', () => {
   const got = buildEvent('wait', { session_id: 's1', cwd: '/x' }, {
-    env: {}, config: { CC_NOTIFIER_MACHINE: 'm' }, session: null, workspace: null, alive: [],
-    message: '許可が要ります', seconds: null, url: sessionUrl({}),
+    agent: claude, env: {}, config: { CC_NOTIFIER_MACHINE: 'm' }, name: null, workspace: null, alive: [],
+    message: '許可が要ります', seconds: null,
   })
   assert.equal(got.url, null)
   assert.equal(got.name, null)
@@ -197,9 +196,9 @@ function receiver() {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, received, port: server.address().port })))
 }
 
-function runHook(input, home, extraEnv = {}) {
+function runHook(input, home, extraEnv = {}, args = []) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [HOOK], { env: { HOME: home, PATH: '/usr/bin:/bin', ...extraEnv } })
+    const child = spawn(process.execPath, [HOOK, ...args], { env: { HOME: home, PATH: '/usr/bin:/bin', ...extraEnv } })
     let stdout = ''
     child.stdout.on('data', (chunk) => (stdout += chunk))
     child.on('close', (code) => resolve({ code, stdout }))
@@ -227,6 +226,7 @@ test('手番の終わりを、設定にあるバックエンドへ送る', async
   assert.equal(received[0].auth, 'Bearer s3cret')
   assert.equal(received[0].body.event, 'stop')
   assert.equal(received[0].body.machine, 'MacBook')
+  assert.equal(received[0].body.agent, 'claude')
   assert.equal(received[0].body.url, 'https://claude.ai/code/session_01X')
 })
 
@@ -300,6 +300,16 @@ test('設定が無い、届かない、入力が壊れている、のどれで�
   configure(tmp, 'http://127.0.0.1:1')
   assert.deepEqual(await runHook(stop, tmp), { code: 0, stdout: '' })
   assert.deepEqual(await runHook('not json', tmp), { code: 0, stdout: '' })
+})
+
+test('知らないエージェントの名前で呼ばれたら、何も送らない', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const stop = { hook_event_name: 'Stop', session_id: 's1', cwd: '/x' }
+  assert.deepEqual(await runHook(stop, tmp, {}, ['unknown']), { code: 0, stdout: '' })
+  assert.deepEqual(await runHook(stop, tmp, {}, ['claude']), { code: 0, stdout: '' })
+  assert.deepEqual(received.map((r) => r.body.agent), ['claude'])
 })
 
 test('構文が正しい', () => {

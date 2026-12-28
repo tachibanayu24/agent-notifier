@@ -11,6 +11,7 @@ type Bindings = FcmEnv & { DB: D1Database; SHARED_SECRET: string }
 interface SessionRow {
   session_id: string
   machine: string
+  agent: string | null
   workspace: string | null
   name: string | null
   cwd: string
@@ -78,9 +79,9 @@ app.post('/v1/events', async (c) => {
   const now = Date.now()
 
   const current = await db
-    .prepare('SELECT state, workspace, name, url FROM sessions WHERE session_id = ?')
+    .prepare('SELECT state, agent, workspace, name, url FROM sessions WHERE session_id = ?')
     .bind(event.session_id)
-    .first<Pick<SessionRow, 'state' | 'workspace' | 'name' | 'url'>>()
+    .first<Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'url'>>()
   const state = stateAfter(event.event)
 
   const writes: D1PreparedStatement[] = []
@@ -90,15 +91,15 @@ app.post('/v1/events', async (c) => {
     writes.push(
       db
         .prepare(
-          `INSERT INTO sessions (session_id, machine, workspace, name, cwd, url, state, since, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+          `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
            ON CONFLICT(session_id) DO UPDATE SET
-             machine = excluded.machine, workspace = excluded.workspace, name = excluded.name,
+             machine = excluded.machine, agent = excluded.agent, workspace = excluded.workspace, name = excluded.name,
              cwd = excluded.cwd, url = excluded.url, updated_at = excluded.updated_at,
              since = CASE WHEN sessions.state = excluded.state THEN sessions.since ELSE excluded.since END,
              state = excluded.state`,
         )
-        .bind(event.session_id, event.machine, event.workspace, event.name, event.cwd, event.url, state, now),
+        .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now),
     )
   }
   if (event.alive) {
@@ -131,7 +132,7 @@ app.post('/v1/events', async (c) => {
     removedOthers ||
     state !== (current?.state ?? null) ||
     (state !== null &&
-      (event.workspace !== (current?.workspace ?? null) || event.name !== (current?.name ?? null) || event.url !== (current?.url ?? null)))
+      (event.agent !== (current?.agent ?? null) || event.workspace !== (current?.workspace ?? null) || event.name !== (current?.name ?? null) || event.url !== (current?.url ?? null)))
 
   let pushed = 0
   if (notification) {
@@ -160,7 +161,7 @@ app.get('/v1/sessions', async (c) => {
   const db = c.env.DB
   const now = Date.now()
   const rows = await db
-    .prepare('SELECT session_id, machine, workspace, name, cwd, url, state, since FROM sessions WHERE updated_at >= ?')
+    .prepare('SELECT session_id, machine, agent, workspace, name, cwd, url, state, since FROM sessions WHERE updated_at >= ?')
     .bind(now - STALE_AFTER_MS)
     .all<SessionRow>()
   c.executionCtx.waitUntil(

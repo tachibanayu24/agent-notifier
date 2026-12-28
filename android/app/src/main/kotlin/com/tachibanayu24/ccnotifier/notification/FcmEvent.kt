@@ -9,6 +9,8 @@ sealed interface FcmEvent {
         /** 空文字は null にする。null ならタップで自分のアプリを開く */
         val url: String?,
         val sessionId: String,
+        /** 通知のもとになったセッションのエージェント。セッションの通知でなければ null */
+        val agent: String? = null,
     ) : FcmEvent
 
     data class Sync(
@@ -25,10 +27,11 @@ sealed interface FcmEvent {
                     val kind = NotifyKind.entries.firstOrNull { it.wire == data["kind"] } ?: return null
                     Notify(
                         kind = kind,
-                        title = data["title"].orEmpty().ifBlank { "Claude Code" },
+                        title = data["title"].orEmpty().ifBlank { "cc-notifier" },
                         body = data["body"].orEmpty(),
                         url = data["url"]?.takeIf { it.isNotBlank() },
                         sessionId = sessionId,
+                        agent = data["agent"]?.takeIf { it.isNotBlank() },
                     )
                 }
                 "sync" -> Sync(sessionId = sessionId, state = data["state"].orEmpty())

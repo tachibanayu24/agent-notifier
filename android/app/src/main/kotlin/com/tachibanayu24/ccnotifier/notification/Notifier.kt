@@ -10,6 +10,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.tachibanayu24.ccnotifier.MainActivity
 import com.tachibanayu24.ccnotifier.R
+import com.tachibanayu24.ccnotifier.data.agentMark
 
 object Notifier {
     /** 音なし、種類ごとのバイブレーション。すでにあるチャンネルは、名前と説明だけが更新される */
@@ -52,8 +53,11 @@ object Notifier {
         key: NotificationKey,
     ) {
         val kind = event.kind
+        // どのエージェントの通知かを、アイコンと、アプリ名の横の文字で見分けられるようにする
+        val agent = agentMark(event.agent)
         val notification = NotificationCompat.Builder(context, kind.channelId)
-            .setSmallIcon(R.drawable.ic_clawd)
+            .setSmallIcon(agent?.icon ?: R.drawable.ic_clawd)
+            .setSubText(agent?.label)
             .setContentTitle(event.title)
             .setContentText(event.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(event.body))
