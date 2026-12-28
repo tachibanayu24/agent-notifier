@@ -21,6 +21,11 @@ test('本文が大きすぎるなど、送る内容の不備では、端末を�
   assert.equal(isPermanentlyInvalidToken(400, 'not json'), false)
 })
 
+test('送り先の設定の誤りで返る 404 では、端末を消さない', () => {
+  assert.equal(isPermanentlyInvalidToken(404, body('NOT_FOUND')), false)
+  assert.equal(isPermanentlyInvalidToken(404, '<html>not found</html>'), false)
+})
+
 test('一時的な失敗では、端末を消さない', () => {
   assert.equal(isPermanentlyInvalidToken(500, body('INTERNAL')), false)
   assert.equal(isPermanentlyInvalidToken(429, body('RESOURCE_EXHAUSTED')), false)

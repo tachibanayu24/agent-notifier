@@ -43,8 +43,8 @@ async function exchangeToken(env: { FCM_SERVICE_ACCOUNT_JSON: string }): Promise
     }),
   })
   if (!res.ok) {
-    const err = await res.text()
-    throw new Error(`OAuth token exchange failed: ${res.status} ${err}`)
+    // 応答の本文は、送った内容を含むことがあるのでログに出さない
+    throw new Error(`OAuth token exchange failed: ${res.status}`)
   }
   const data = (await res.json()) as { access_token: string; expires_in: number }
   cachedToken = {
@@ -118,18 +118,27 @@ interface FcmErrorBody {
 /**
  * FCM の失敗が、トークンがもう使えないことを表すか。
  * 400 の INVALID_ARGUMENT は、本文が大きすぎるなど送る内容の不備でも返る。そこで端末を消すと、
- * アプリを開き直すまで何も届かなくなるので、トークンのことだと分かるときだけ true にする。
+ * アプリを開き直すまで何も届かなくなるので、FCM がトークンのことだと言っているときだけ true にする。
  */
 export function isPermanentlyInvalidToken(status: number, errBody: string): boolean {
   let parsed: FcmErrorBody
   try {
     parsed = JSON.parse(errBody) as FcmErrorBody
   } catch (_) {
-    return status === 404
+    return false
   }
   if ((parsed.error?.details ?? []).some((d) => d.errorCode === 'UNREGISTERED')) return true
-  if (status === 404) return true
+  // 404 は、プロジェクトの設定の誤りでも返る。そこで端末を消すと、登録した端末をすべて失う
   return status === 400 && /registration token/i.test(parsed.error?.message ?? '')
+}
+
+/** ログに出す、失敗の種類。応答の本文は、送った内容を含むことがあるのでそのまま出さない */
+function errorStatus(errBody: string): string {
+  try {
+    return (JSON.parse(errBody) as FcmErrorBody).error?.status ?? ''
+  } catch (_) {
+    return ''
+  }
 }
 
 export type FcmEnv = { FCM_SERVICE_ACCOUNT_JSON: string; FCM_PROJECT_ID: string }
@@ -153,5 +162,5 @@ export async function sendFcm(env: FcmEnv, message: FcmMessage, priority: FcmPri
   if (isPermanentlyInvalidToken(res.status, err)) {
     throw new FcmInvalidTokenError(message.token, res.status, err)
   }
-  throw new Error(`FCM send failed: ${res.status} ${err}`)
+  throw new Error(`FCM send failed: ${res.status} ${errorStatus(err)}`)
 }

@@ -1,0 +1,151 @@
+// 出来事を D1 のセッションの行に反映する。
+
+import { stateAfter, type HookEvent, type State } from './events.ts'
+
+/** D1 のうち、ここで使う部分。テストでは同じ形の SQLite を渡す */
+export interface Statement {
+  bind(...values: unknown[]): Statement
+  first<T>(): Promise<T | null>
+}
+export interface Database {
+  prepare(sql: string): Statement
+  batch(statements: Statement[]): Promise<{ results?: unknown[] }[]>
+}
+
+export interface SessionRow {
+  session_id: string
+  machine: string
+  agent: string | null
+  workspace: string | null
+  name: string | null
+  cwd: string
+  url: string | null
+  state: State
+  since: number
+}
+
+/** 生きていると分かったセッションの行を、延命のために書き直す間隔。出来事のたびに書くと D1 の書き込みが増える */
+const KEEP_ALIVE_EVERY_MS = 24 * 3600 * 1000
+
+export interface Applied {
+  /** 出来事のあとの状態。セッションが終わったとき、出来事を反映しなかったときは null */
+  state: State | null
+  /** 出来事を反映したか。もっと新しい出来事が先に届いていたら false で、通知も出さない */
+  applied: boolean
+  /** 一覧に出る内容が変わったか */
+  changed: boolean
+  /** この出来事で一覧から消えたセッション。出来事のセッション自身と、落ちていたセッション */
+  ended: string[]
+}
+
+const ids = (result: { results?: unknown[] } | undefined): string[] =>
+  (result?.results ?? []).map((row) => (row as { session_id: string }).session_id)
+
+/**
+ * 出来事を反映する。
+ *
+ * 届いた順ではなく、フックの側で起きた順（`at`）で反映する。フックは cmux に聞いてから送るので、
+ * 続けて起きた出来事は、届く順が入れ替わることがある。
+ * 生きているセッションの一覧も、取った時刻より後に出来事が届いた行は消さない。
+ */
+export async function applyEvent(db: Database, event: HookEvent, now: number): Promise<Applied> {
+  const at = event.at ?? now
+  const state = stateAfter(event.event)
+  const current = await db
+    .prepare('SELECT state, agent, workspace, name, cwd, url, machine FROM sessions WHERE session_id = ?')
+    .bind(event.session_id)
+    .first<Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine'>>()
+
+  const writes: Statement[] = []
+  if (state === null) {
+    writes.push(
+      db.prepare('DELETE FROM sessions WHERE session_id = ?1 AND event_at <= ?2 RETURNING session_id').bind(event.session_id, at),
+    )
+  } else if (event.event === 'resume') {
+    // 再開は、確認待ちの行があるときだけ意味を持つ。送り直しが終了のあとに届いても、行を作り直さない
+    writes.push(
+      db
+        .prepare(
+          `UPDATE sessions SET state = ?3, since = CASE WHEN state = ?3 THEN since ELSE ?4 END, updated_at = ?4, event_at = ?2
+           WHERE session_id = ?1 AND event_at <= ?2 RETURNING session_id`,
+        )
+        .bind(event.session_id, at, state, now),
+    )
+  } else {
+    writes.push(
+      db
+        .prepare(
+          // ワークスペースの名前は、急いで送る出来事（本人が止めたとき）には付いてこない。そのときは前の名前を残す
+          `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)
+           ON CONFLICT(session_id) DO UPDATE SET
+             machine = excluded.machine, agent = excluded.agent,
+             workspace = COALESCE(excluded.workspace, sessions.workspace), name = excluded.name,
+             cwd = excluded.cwd, url = excluded.url, updated_at = excluded.updated_at, event_at = excluded.event_at,
+             since = CASE WHEN sessions.state = excluded.state THEN sessions.since ELSE excluded.since END,
+             state = excluded.state
+           WHERE excluded.event_at >= sessions.event_at
+           RETURNING session_id`,
+        )
+        .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at),
+    )
+  }
+
+  // そのマシンでもう動いていないセッション（落ちて、終了の出来事を送れなかったもの）を消す。
+  // 一覧はエージェントごとに届くので、一覧のあるエージェントの行だけを突き合わせる
+  const removals: number[] = []
+  const lists = Object.entries(event.alive ?? {})
+  for (const [agent, alive] of lists) {
+    removals.push(writes.length)
+    writes.push(
+      db
+        .prepare(
+          `DELETE FROM sessions WHERE machine = ?1 AND agent = ?2 AND event_at < ?3
+           AND session_id NOT IN (SELECT value FROM json_each(?4)) RETURNING session_id`,
+        )
+        .bind(event.machine, agent, at, JSON.stringify(alive)),
+    )
+  }
+  if (lists.length > 0) {
+    const everyone = JSON.stringify(lists.flatMap(([, alive]) => alive))
+    // エージェントを送らない古いフックが作った行。どの一覧にも無ければ消す
+    removals.push(writes.length)
+    writes.push(
+      db
+        .prepare(
+          `DELETE FROM sessions WHERE machine = ?1 AND agent IS NULL AND event_at < ?2
+           AND session_id NOT IN (SELECT value FROM json_each(?3)) RETURNING session_id`,
+        )
+        .bind(event.machine, at, everyone),
+    )
+    // 出来事は無いが生きているセッションが、古い行として消されないようにする
+    writes.push(
+      db
+        .prepare(
+          `UPDATE sessions SET updated_at = ?1 WHERE machine = ?2 AND updated_at < ?3
+           AND session_id IN (SELECT value FROM json_each(?4))`,
+        )
+        .bind(now, event.machine, now - KEEP_ALIVE_EVERY_MS, everyone),
+    )
+  }
+
+  const results = await db.batch(writes)
+  const applied = ids(results[0]).length > 0
+  const ended = [...(state === null && applied ? [event.session_id] : []), ...removals.flatMap((i) => ids(results[i]))]
+  const shown = (row: { state: State; agent: string | null; workspace: string | null; name: string | null; cwd: string; url: string | null; machine: string }) =>
+    JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine])
+  const changed =
+    ended.length > 0 ||
+    (applied &&
+      state !== null &&
+      (current === null ||
+        shown(current) !==
+          shown({
+            ...event,
+            state,
+            workspace: event.workspace ?? current.workspace,
+            // 再開は状態だけを変える
+            ...(event.event === 'resume' ? { ...current, state } : {}),
+          })))
+  return { state: applied ? state : null, applied, changed, ended }
+}
