@@ -68,7 +68,8 @@ npm run typecheck
 - `id` identifies the event (up to 64 characters). A retry uses the same value. An event with the same ID as the last one applied is dropped, and `applied` in the response is false. Without an `id`, an event with the same `event` and `at` is taken as a retry.
 - `at` is when the event happened on the hook's side, in milliseconds. Events of a session are applied in this order, not the order they arrive, and older ones are dropped (`applied` is false). Without it, the time of arrival is used. The time of an event that arrives for a session with no row (ended, removed from the list, or not created yet) is kept in `absent_sessions` for a day, and no row is created from an earlier event.
 - `alive` lists, per agent, the IDs of the sessions alive on the machine. For each agent present, rows that aren't in the list and have only received events earlier than `at` are removed. Leave out an agent whose list isn't known.
-- `url` is accepted only when it starts with `https://`.
+- `session_id` holds letters, digits, `_` and `-` only (rejected otherwise), so that it can't collide with the keys of other notifications (`machine:…`, `usage:…`).
+- `url` is accepted only when it starts with `https://` and is ASCII.
 - A row that has received no event for seven days is removed.
 - Length limits: `machine` 80 and `session_id` 200 (rejected beyond that), `workspace` and `name` 120, `cwd` 1000, `url` 500 characters.
 
@@ -127,7 +128,7 @@ The `kind` of a `notify` is `done` (finished), `wait` (needs you) or `help` (the
 | Notification | `kind` | `session_id` |
 |---|---|---|
 | `✋ [WAIT]`, `⚠️ [FAIL]`, `[DONE]` | `wait`, `wait`, `done` | The session's ID |
-| `🆘 [HELP]` | `help` | The session's ID, or `help:<machine>:<directory>` when called from outside a session |
+| `🆘 [HELP]` | `help` | The session's ID, or `help:<machine>:<directory>` when called from outside a session (a directory longer than 200 characters is cut and gets a hash) |
 | `[DOWN]`, `[UP]` | `wait`, `done` | `machine:<machine>` |
 | `[90%]`, `[100%]` | `wait` | `usage:<account>:<label>`, with `:<scope>` when the window has one |
 
