@@ -1,8 +1,8 @@
 {
-  "name": "cc-notifier-backend",
+  "name": "agent-notifier-backend",
   "version": "0.0.1",
   "private": true,
-  "description": "cc-notifier のバックエンド（Cloudflare Workers）",
+  "description": "agent-notifier のバックエンド（Cloudflare Workers）",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

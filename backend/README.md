@@ -97,7 +97,7 @@ FCM で送るのは data メッセージだけ。
 
 ```sh
 npm install
-npx wrangler d1 create cc-notifier     # 出力の database_id を wrangler.toml に書く
+npx wrangler d1 create agent-notifier     # 出力の database_id を wrangler.toml に書く
 npm run migrate:remote
 npx wrangler secret put SHARED_SECRET             # openssl rand -hex 32 で作る
 npx wrangler secret put FCM_PROJECT_ID

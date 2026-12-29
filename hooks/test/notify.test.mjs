@@ -11,11 +11,11 @@ import { codex } from '../agents/codex.mjs'
 import { callingAgent } from '../agents/index.mjs'
 import { buildHelp } from '../lib.mjs'
 
-const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notify.mjs')
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notify.mjs')
 
 let home
 beforeEach(() => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), 'cc-notify-')))
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'agent-notify-')))
 })
 
 function backend(t, { status = 200, pushed = 1 } = {}) {
@@ -34,8 +34,8 @@ function backend(t, { status = 200, pushed = 1 } = {}) {
 }
 
 function configure(url) {
-  mkdirSync(join(home, '.config/cc-notifier'), { recursive: true })
-  writeFileSync(join(home, '.config/cc-notifier/env'), `CC_NOTIFIER_BACKEND_URL=${url}\nCC_NOTIFIER_SHARED_SECRET=s3cret\nCC_NOTIFIER_MACHINE=mini\n`)
+  mkdirSync(join(home, '.config/agent-notifier'), { recursive: true })
+  writeFileSync(join(home, '.config/agent-notifier/env'), `AGENT_NOTIFIER_BACKEND_URL=${url}\nAGENT_NOTIFIER_SHARED_SECRET=s3cret\nAGENT_NOTIFIER_MACHINE=mini\n`)
 }
 
 function run(args, extraEnv = {}, cli = CLI) {
@@ -51,7 +51,7 @@ function run(args, extraEnv = {}, cli = CLI) {
 
 test('呼ぶ内容に、マシン、場所、セッション、開く先を入れる', () => {
   const env = { CLAUDE_CODE_SESSION_ID: 's1', CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X' }
-  assert.deepEqual(buildHelp('理由', { agent: claude, env, config: { CC_NOTIFIER_MACHINE: 'mini' }, cwd: '/x/factory', workspace: 'Factory' }), {
+  assert.deepEqual(buildHelp('理由', { agent: claude, env, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x/factory', workspace: 'Factory' }), {
     machine: 'mini',
     agent: 'claude',
     cwd: '/x/factory',
@@ -63,7 +63,7 @@ test('呼ぶ内容に、マシン、場所、セッション、開く先を入�
 })
 
 test('セッションの外から呼んだときは、セッションと開く先を付けない', () => {
-  const got = buildHelp('理由', { agent: null, env: {}, config: { CC_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
+  const got = buildHelp('理由', { agent: null, env: {}, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
   assert.equal(got.agent, null)
   assert.equal(got.session_id, null)
   assert.equal(got.url, null)
@@ -82,7 +82,7 @@ test('エージェントが別のエージェントを起動していたら、�
   assert.equal(callingAgent(env, () => ({ command: 'claude' })), claude)
   assert.equal(callingAgent(env, () => null), claude)
   // Claude Code から起動された Codex が呼んだときに、Claude Code のセッションを開かせない
-  const got = buildHelp('理由', { agent: codex, env, config: { CC_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
+  const got = buildHelp('理由', { agent: codex, env, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
   assert.deepEqual([got.agent, got.session_id, got.url], ['codex', 'x1', null])
 })
 
@@ -104,7 +104,7 @@ test('理由を付けて呼ぶと、バックエンドへ送り、届いた台�
 test('PATH に置いたリンクから呼んでも動く', async (t) => {
   const { received, url } = await backend(t)
   configure(url)
-  const link = join(home, 'cc-notify')
+  const link = join(home, 'agent-notify')
   symlinkSync(CLI, link)
   const got = await run(['help', '理由'], {}, link)
   assert.equal(got.code, 0, got.stderr)

@@ -2,18 +2,18 @@
 
 エージェント（Claude Code、Codex、Antigravity）から使うスクリプトが 2 つある。Node.js だけで動き、依存は無い。
 
-- `cc-notifier-hook.mjs`: フックから呼ぶ。セッションに起きたことを、バックエンドの `POST /v1/events` へ送る
-- `cc-notify.mjs`: LLM が本人を呼ぶときに自分で実行する。`POST /v1/help` へ送る
+- `agent-notifier-hook.mjs`: フックから呼ぶ。セッションに起きたことを、バックエンドの `POST /v1/events` へ送る
+- `agent-notify.mjs`: LLM が本人を呼ぶときに自分で実行する。`POST /v1/help` へ送る
 
 ## 入れ方
 
-1. 設定を `~/.config/cc-notifier/env` に書く（権限は 600）
+1. 設定を `~/.config/agent-notifier/env` に書く（権限は 600）
 
     ```
-    CC_NOTIFIER_BACKEND_URL=https://cc-notifier.<サブドメイン>.workers.dev
-    CC_NOTIFIER_SHARED_SECRET=<バックエンドと同じ値>
+    AGENT_NOTIFIER_BACKEND_URL=https://agent-notifier.<サブドメイン>.workers.dev
+    AGENT_NOTIFIER_SHARED_SECRET=<バックエンドと同じ値>
     # 任意。通知とウィジェットに出すマシン名。無ければホスト名
-    CC_NOTIFIER_MACHINE=MacBook
+    AGENT_NOTIFIER_MACHINE=MacBook
     ```
 
 2. `~/.claude/settings.json` の `hooks` に、次の 9 つを足す（パスは置いた場所に合わせる）
@@ -21,15 +21,15 @@
     ```json
     {
       "hooks": {
-        "SessionStart":     [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
-        "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
-        "Notification":     [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
-        "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
-        "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
-        "Stop":             [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
-        "StopFailure":      [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
-        "Interrupt":        [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }],
-        "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs", "timeout": 10 }] }]
+        "SessionStart":     [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "Notification":     [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "Stop":             [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "StopFailure":      [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "Interrupt":        [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }]
       }
     }
     ```
@@ -37,7 +37,7 @@
 3. Codex も使うなら、`~/.codex/hooks.json` の `hooks` に、`SessionStart`、`UserPromptSubmit`、`PermissionRequest`、`PreToolUse`、`PostToolUse`、`Stop`、`Interrupt`、`SessionEnd` の 8 つを足す。形は上と同じで、コマンドの最後にエージェントの名前（`codex`）を付ける。名前を省くと Claude Code として扱う。`PreToolUse` は本人への質問を拾うためのもので、`"matcher": "^request_user_input(_async)?$"` を付けて、ほかのツールでは呼ばれないようにする
 
     ```json
-    "Stop": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs codex", "timeout": 10 }] }]
+    "Stop": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs codex", "timeout": 10 }] }]
     ```
 
     Codex は、`Interrupt` と `SessionEnd` のフックを長くても 3 秒で打ち切る（`timeout` を長くしても変わらない）。この 2 つでは、フックは cmux に聞かずに、2 秒の期限で送る
@@ -48,12 +48,12 @@
 
     ```json
     {
-      "cc-notifier": {
-        "SessionStart":  [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }],
-        "PreInvocation": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }],
-        "PreToolUse":    [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }] }],
-        "PostToolUse":   [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }] }],
-        "Stop":          [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }]
+      "agent-notifier": {
+        "SessionStart":  [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs agy", "timeout": 10 }],
+        "PreInvocation": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs agy", "timeout": 10 }],
+        "PreToolUse":    [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs agy", "timeout": 10 }] }],
+        "PostToolUse":   [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs agy", "timeout": 10 }] }],
+        "Stop":          [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs agy", "timeout": 10 }]
       }
     }
     ```
@@ -63,7 +63,7 @@
 5. 本人を呼ぶコマンドを、`PATH` の通った場所にリンクする
 
     ```sh
-    ln -s ~/path/to/cc-notifier/hooks/cc-notify.mjs ~/.local/bin/cc-notify
+    ln -s ~/path/to/agent-notifier/hooks/agent-notify.mjs ~/.local/bin/agent-notify
     ```
 
 設定のファイルが無いマシンでは、何も送らない。フックは、何が起きても終了コード 0 で終わり、何も出力しない（Antigravity には、何も変えないという返事の `{}` を返す）。
@@ -71,7 +71,7 @@
 ## 動き
 
 - どのフックで何を送るかは、リポジトリの [README.md](../README.md) の表のとおり
-- PostToolUse はツールの実行のたびに呼ばれる。確認待ちの目印（`~/.cache/cc-notifier/waiting/<セッション ID>/`）が無ければ、設定も読まず、何も送らずに終わる
+- PostToolUse はツールの実行のたびに呼ばれる。確認待ちの目印（`~/.cache/agent-notifier/waiting/<セッション ID>/`）が無ければ、設定も読まず、何も送らずに終わる
 - 目印は、待ち 1 件を 1 ファイルにして、待っているサブエージェントとツールの名前を書く（並んで動くフックが、互いの待ちを上書きしないため）。同じツールが、同じところ（本体か、同じサブエージェント）で動いたら、その待ちを 1 件外す。待ちが 1 件も無くなったときだけ、再開として送る。まだ待ちが残っていて、答えが出たのが最後に届いた待ち（通知に出ている本文）なら、残っている待ちの本文で確認待ちを送り直す。再開が届かなかったら目印を戻し、次のツールの実行でもう一度送る
 - バックエンドに届かなかった出来事（つながらない、5xx）は、もう 1 回だけ送る。それでも届かなければ、あきらめる
 - 送り先は `https://` だけ（共有シークレットを平文で流さないため）。このマシン自身（`http://localhost`、`http://127.0.0.1`）は例外
@@ -80,20 +80,20 @@
 - サブエージェントのフック（`agent_id` が付く）は、確認待ちとその答えだけを送る。サブエージェントが指示を受けた、終わった、失敗した、は、セッションの手番の始まりや終わりではない
 - 出来事には、フックが呼ばれた時刻を付ける。バックエンドは、この時刻の順に反映する
 - セッションの名前は `~/.claude/sessions/*.json` から、ワークスペースの名前は `cmux workspace list --json` から取る
-- Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、エージェントごとの生きているセッションを付けて送る。Codex のプロセスを見つけられなかったセッションは、終わりの出来事が届くまで（出来事が 7 日届かなければそこまで）、生きているものとして送る
+- Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/agent-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、エージェントごとの生きているセッションを付けて送る。Codex のプロセスを見つけられなかったセッションは、終わりの出来事が届くまで（出来事が 7 日届かなければそこまで）、生きているものとして送る
 - `codex exec` は、会話記録の 1 行目にある起動のしかた（`source`、`originator`）で見分けて、送らない。会話記録を読めないセッションは、人が向き合っているものとして送る
 - Antigravity（`agy`）は、入力を受け取った合図のフックが無いので、手番の最初のモデル呼び出しの前（`PreInvocation` の `invocationNum` が 0）を手番の始まりにする。手番の最後の発言と長さは、会話記録（`transcript.jsonl`）から読む。サブエージェントの会話（`rootConversationId` が違う）は、親の会話のセッションの中の出来事として扱う
-- Antigravity には、セッションの終わりのフックが無い。フックが `~/.cache/cc-notifier/sessions/agy/` にプロセスを書き残し、プロセスが終わったセッションは、同じマシンの次の出来事で消える
+- Antigravity には、セッションの終わりのフックが無い。フックが `~/.cache/agent-notifier/sessions/agy/` にプロセスを書き残し、プロセスが終わったセッションは、同じマシンの次の出来事で消える
 - `agy -p`（`--print`、`--prompt`）は、プロセスの引数で見分けて、送らない
 - `claude -p` と Agent SDK は、セッションのファイルの `entrypoint`（`sdk-cli` など）で見分けて、送らない（`kind` は、`claude -p` でも `interactive` になる）。Remote Control につながっているセッションは、`entrypoint` が何であっても送る
-- Claude Code のセッションの一覧は `~/.claude/sessions/` から読む。`CLAUDE_CONFIG_DIR` で別のディレクトリを使ったことがあれば、それも読む（使ったディレクトリは `~/.cache/cc-notifier/claude-config-dirs/` に書き残す）
+- Claude Code のセッションの一覧は `~/.claude/sessions/` から読む。`CLAUDE_CONFIG_DIR` で別のディレクトリを使ったことがあれば、それも読む（使ったディレクトリは `~/.cache/agent-notifier/claude-config-dirs/` に書き残す）
 - Codex のセッションには名前と開く URL を付けない。通知をタップするとアプリが開く
 - Claude Code の通知をタップしたときに開く URL は、環境変数 `CLAUDE_CODE_BRIDGE_SESSION_ID`（Remote Control につながっているときだけ入る）から作る
 
 ## 本人を呼ぶ
 
 ```sh
-cc-notify help "本番の DB に書く許可が要ります"
+agent-notify help "本番の DB に書く許可が要ります"
 ```
 
 - マシン名、呼んだエージェント、いまのディレクトリ、cmux のワークスペースの名前、セッションの ID（`CLAUDE_CODE_SESSION_ID`、`CODEX_SESSION_ID`）、開く URL を付けて送る
@@ -105,7 +105,7 @@ cc-notify help "本番の DB に書く許可が要ります"
 
 | ファイル | 中身 |
 |---|---|
-| `cc-notifier-hook.mjs`、`cc-notify.mjs` | 入口 |
+| `agent-notifier-hook.mjs`、`agent-notify.mjs` | 入口 |
 | `lib.mjs` | どのエージェントにも共通の部品（設定、送る内容、動いているセッションの一覧、プロセス） |
 | `agents/index.mjs` | 対応しているエージェントの一覧と、エージェントの定義の項目 |
 | `agents/claude.mjs`、`agents/codex.mjs`、`agents/agy.mjs` | エージェントごとの定義 |

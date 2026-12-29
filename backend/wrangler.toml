@@ -1,13 +1,13 @@
-name = "cc-notifier"
+name = "agent-notifier"
 main = "src/index.ts"
 compatibility_date = "2026-05-01"
 
 # D1 のデータベース。`database_id` はアカウントごとに違う。
-# 自分の環境で動かすときは `npx wrangler d1 create cc-notifier` の出力に置き換える。
+# 自分の環境で動かすときは `npx wrangler d1 create agent-notifier` の出力に置き換える。
 [[d1_databases]]
 binding = "DB"
-database_name = "cc-notifier"
-database_id = "23192bf8-6b49-4f73-a61c-179093e86a2b"
+database_name = "agent-notifier"
+database_id = "3893c567-f050-464e-bd1f-a11b9e6dafb0"
 migrations_dir = "migrations"
 
 # ハートビートが途絶えたマシンを探す間隔

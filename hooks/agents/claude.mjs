@@ -14,7 +14,7 @@ const configDir = ({ home, env }) => env.CLAUDE_CONFIG_DIR || join(home, '.claud
 const sessionsDir = (where) => join(configDir(where), 'sessions')
 
 /** 既定でない設定のディレクトリ（CLAUDE_CONFIG_DIR）を使ったことを書き残す場所 */
-const knownDirs = ({ home }) => join(home, '.cache/cc-notifier/claude-config-dirs')
+const knownDirs = ({ home }) => join(home, '.cache/agent-notifier/claude-config-dirs')
 
 /**
  * このマシンで使われている、設定のディレクトリのすべて。

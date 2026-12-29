@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { agy, eventFor, isHeadless, lastMessage, messageFor, normalize, turnSeconds } from '../agents/agy.mjs'
 import { AGENTS } from '../agents/index.mjs'
 
-const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notifier-hook.mjs')
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = Date.parse('2026-12-29T05:20:00Z')
 
 let tmp
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), 'cc-notifier-agy-'))
+  tmp = mkdtempSync(join(tmpdir(), 'agent-notifier-agy-'))
 })
 
 function transcript(...steps) {
@@ -123,8 +123,8 @@ async function setup(t) {
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.after(() => server.close())
-  mkdirSync(join(tmp, '.config/cc-notifier'), { recursive: true })
-  writeFileSync(join(tmp, '.config/cc-notifier/env'), `CC_NOTIFIER_BACKEND_URL=http://127.0.0.1:${server.address().port}\nCC_NOTIFIER_SHARED_SECRET=s\nCC_NOTIFIER_MACHINE=m\n`)
+  mkdirSync(join(tmp, '.config/agent-notifier'), { recursive: true })
+  writeFileSync(join(tmp, '.config/agent-notifier/env'), `AGENT_NOTIFIER_BACKEND_URL=http://127.0.0.1:${server.address().port}\nAGENT_NOTIFIER_SHARED_SECRET=s\nAGENT_NOTIFIER_MACHINE=m\n`)
   const hook = (input, args = ['agy']) => new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, ...args], { env: { HOME: tmp, PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'ignore'] })
     let out = ''
@@ -158,14 +158,14 @@ test('手番の始まりから終わりまでを、Antigravity の出来事と�
   ])
   assert.equal(received.at(-1).cwd, '/work/app')
   assert.ok(received.at(-1).turn_seconds >= 120)
-  assert.ok(existsSync(join(tmp, '.cache/cc-notifier/sessions/agy/c1.json')))
+  assert.ok(existsSync(join(tmp, '.cache/agent-notifier/sessions/agy/c1.json')))
 })
 
 test('送らない入力でも、設定の無いマシンでも、読めない入力でも、返事を返す', async (t) => {
   const { received, hook } = await setup(t)
   assert.deepEqual(await hook(null), { code: 0, out: '{}' })
   assert.deepEqual(await hook(raw('PostInvocation', { invocationNum: 0 })), { code: 0, out: '{}' })
-  writeFileSync(join(tmp, '.config/cc-notifier/env'), '')
+  writeFileSync(join(tmp, '.config/agent-notifier/env'), '')
   assert.deepEqual(await hook(raw('SessionStart')), { code: 0, out: '{}' })
   assert.equal(received.length, 0)
 })

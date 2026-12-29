@@ -1,4 +1,4 @@
-# cc-notifier
+# agent-notifier
 
 Claude Code と Codex のセッションの終わり、確認待ち、LLM からの呼び出しを Android へ通知し、ウィジェットにセッションの状態を出す。全体は [README.md](README.md) を読む。
 

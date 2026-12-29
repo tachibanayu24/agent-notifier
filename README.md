@@ -1,4 +1,4 @@
-# cc-notifier
+# agent-notifier
 
 Claude Code、Codex、Antigravity のセッションが終わったとき、許可や質問で止まったとき、LLM が本人を呼んだときに、Android へ通知する。Claude Code の通知をタップすると、Claude アプリでそのセッションが開く。アプリの画面とホーム画面のウィジェットには、動いているセッションの状態と、契約ごとの利用枠を出す。常時動かすマシンが止まったときと、利用枠が残り少なくなったときにも通知する。
 
@@ -9,7 +9,7 @@ Claude Code、Codex、Antigravity のセッションが終わったとき、許�
 ```mermaid
 flowchart LR
   subgraph PC["PC"]
-    CC["Claude Code、Codex、Antigravity"] -. "フック" .-> HK["hooks/cc-notifier-hook.mjs"]
+    CC["Claude Code、Codex、Antigravity"] -. "フック" .-> HK["hooks/agent-notifier-hook.mjs"]
   end
   subgraph CF["Cloudflare Workers"]
     API["backend（Hono）"] <--> D1[("D1<br/>devices / sessions / absent_sessions / usage / heartbeats")]
@@ -89,7 +89,7 @@ flowchart LR
 LLM が、自分では進められないときや、すぐ知らせるべきことが起きたときに、自分でコマンドを実行して本人を呼ぶ。
 
 ```sh
-cc-notify help "本番の DB に書く許可が要ります"
+agent-notify help "本番の DB に書く許可が要ります"
 ```
 
 - `🆘 [HELP] ワークスペース名` の題で、理由を本文にした通知が出る。Claude Code が Remote Control につながっていれば、タップすると、呼んだセッションが開く
@@ -122,8 +122,8 @@ cc-notify help "本番の DB に書く許可が要ります"
 常時動かすマシンが止まったことに気づくための仕組み。見張りたいマシンから、5 分おきにハートビートを送る。
 
 ```sh
-curl -fsS -X POST "$CC_NOTIFIER_BACKEND_URL/v1/heartbeat" \
-  -H "Authorization: Bearer $CC_NOTIFIER_SHARED_SECRET" \
+curl -fsS -X POST "$AGENT_NOTIFIER_BACKEND_URL/v1/heartbeat" \
+  -H "Authorization: Bearer $AGENT_NOTIFIER_SHARED_SECRET" \
   -H "Content-Type: application/json" -d '{"machine":"mini"}'
 ```
 

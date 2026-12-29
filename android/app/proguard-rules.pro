@@ -5,14 +5,14 @@
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 
--keep,includedescriptorclasses class com.tachibanayu24.ccnotifier.**$$serializer { *; }
--keepclassmembers class com.tachibanayu24.ccnotifier.** {
+-keep,includedescriptorclasses class com.tachibanayu24.agentnotifier.**$$serializer { *; }
+-keepclassmembers class com.tachibanayu24.agentnotifier.** {
     *** Companion;
 }
--keepclasseswithmembers class com.tachibanayu24.ccnotifier.** {
+-keepclasseswithmembers class com.tachibanayu24.agentnotifier.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,allowobfuscation,allowshrinking @kotlinx.serialization.Serializable class com.tachibanayu24.ccnotifier.**
+-keep,allowobfuscation,allowshrinking @kotlinx.serialization.Serializable class com.tachibanayu24.agentnotifier.**
 
 # ============================================================================
 # Ktor + OkHttp
@@ -29,11 +29,11 @@
 # ============================================================================
 # マニフェストから参照するクラス
 # ============================================================================
--keep class com.tachibanayu24.ccnotifier.CcNotifierApp { *; }
--keep class com.tachibanayu24.ccnotifier.MainActivity { *; }
--keep class com.tachibanayu24.ccnotifier.notification.CcNotifierMessagingService { *; }
--keep class com.tachibanayu24.ccnotifier.widget.CcNotifierWidgetReceiver { *; }
--keep class com.tachibanayu24.ccnotifier.widget.WidgetSyncWorker { *; }
+-keep class com.tachibanayu24.agentnotifier.AgentNotifierApp { *; }
+-keep class com.tachibanayu24.agentnotifier.MainActivity { *; }
+-keep class com.tachibanayu24.agentnotifier.notification.AgentNotifierMessagingService { *; }
+-keep class com.tachibanayu24.agentnotifier.widget.AgentNotifierWidgetReceiver { *; }
+-keep class com.tachibanayu24.agentnotifier.widget.WidgetSyncWorker { *; }
 
 # ============================================================================
 # Compose

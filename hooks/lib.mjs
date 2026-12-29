@@ -50,7 +50,7 @@ export const clip = (text, limit) => text.slice(0, limit).replace(/[\uD800-\uDBF
  * 送り先の URL。共有シークレットを平文で流さないように、https か、このマシン自身（http）だけを通す。使えなければ null
  */
 export function backendUrl(config) {
-  const url = (config?.CC_NOTIFIER_BACKEND_URL ?? '').replace(/\/+$/, '')
+  const url = (config?.AGENT_NOTIFIER_BACKEND_URL ?? '').replace(/\/+$/, '')
   return /^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url) ? url : null
 }
 
@@ -233,7 +233,7 @@ export function aliveSessionIds(sessionsDir, processStarts = runningProcessStart
 }
 
 /** 一覧を残さないエージェントのセッションを、フックが書き残す場所。 */
-export const trackedDir = (home, agentId) => join(home, '.cache/cc-notifier/sessions', agentId)
+export const trackedDir = (home, agentId) => join(home, '.cache/agent-notifier/sessions', agentId)
 
 /**
  * 動いているセッションとして書き残す。`found` は、エージェントのプロセス（`{pid, procStart}`）。
@@ -397,7 +397,7 @@ export function loadConfig(path) {
   return config
 }
 
-const machineName = (config) => config.CC_NOTIFIER_MACHINE || hostname().split('.')[0]
+const machineName = (config) => config.AGENT_NOTIFIER_MACHINE || hostname().split('.')[0]
 
 /** 通知の本文にする文字列の長さの上限。バックエンドでも切るが、長い発言をそのまま送らない */
 const MESSAGE_LIMIT = 1000
