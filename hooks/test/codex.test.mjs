@@ -145,11 +145,11 @@ test('プロセスの分からないセッションは、終わりの出来事�
 test('生きているセッションはエージェントごとに分け、一覧が分からないエージェントは入れない', () => {
   const where = { home: tmp, env: {} }
   // Claude Code を使っていないマシンでも、Codex の一覧は送る
-  assert.deepEqual(aliveSessionIds(where), { codex: [] })
+  assert.deepEqual(aliveSessionIds(where), { codex: [], agy: [] })
   mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
-  assert.deepEqual(aliveSessionIds(where), { claude: [], codex: [] })
+  assert.deepEqual(aliveSessionIds(where), { claude: [], codex: [], agy: [] })
   remember(join(tmp, '.cache/cc-notifier/sessions/codex'), 'x1', { pid: process.pid, procStart: '' })
-  assert.deepEqual(aliveSessionIds(where), { claude: [], codex: ['x1'] })
+  assert.deepEqual(aliveSessionIds(where), { claude: [], codex: ['x1'], agy: [] })
 })
 
 test('書き残したセッションのディレクトリが読めないときは、分からないとする', () => {
@@ -367,5 +367,5 @@ test('Claude Code の出来事にも、動いている Codex のセッション�
     child.on('close', resolve)
     child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'c1', cwd: '/x' }))
   })
-  assert.deepEqual(received.at(-1).alive, { claude: [], codex: ['s1'] })
+  assert.deepEqual(received.at(-1).alive, { claude: [], codex: ['s1'], agy: [] })
 })

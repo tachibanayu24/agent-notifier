@@ -1,6 +1,6 @@
 # hooks
 
-Claude Code と Codex から使うスクリプトが 2 つある。Node.js だけで動き、依存は無い。
+エージェント（Claude Code、Codex、Antigravity）から使うスクリプトが 2 つある。Node.js だけで動き、依存は無い。
 
 - `cc-notifier-hook.mjs`: フックから呼ぶ。セッションに起きたことを、バックエンドの `POST /v1/events` へ送る
 - `cc-notify.mjs`: LLM が本人を呼ぶときに自分で実行する。`POST /v1/help` へ送る
@@ -44,13 +44,29 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 
     Codex は、信頼していないフックを動かさない。Codex の中で `/hooks` を開いて信頼する（cmux の中で起動した Codex では要らない）
 
-4. 本人を呼ぶコマンドを、`PATH` の通った場所にリンクする
+4. Antigravity も使うなら、`~/.gemini/config/hooks.json` に、名前を付けたフックの定義を足す。コマンドの最後にエージェントの名前（`agy`）を付ける。Antigravity の形式では、`SessionStart`、`PreInvocation`、`Stop` はコマンドを直接並べ、`PreToolUse` と `PostToolUse` は `matcher` で質問のツールだけに絞る
+
+    ```json
+    {
+      "cc-notifier": {
+        "SessionStart":  [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }],
+        "PreInvocation": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }],
+        "PreToolUse":    [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }] }],
+        "PostToolUse":   [{ "matcher": "ask_question", "hooks": [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }] }],
+        "Stop":          [{ "type": "command", "command": "node ~/path/to/cc-notifier/hooks/cc-notifier-hook.mjs agy", "timeout": 10 }]
+      }
+    }
+    ```
+
+    読み込まれたフックは、Antigravity の中で `/hooks` を開くと見られる
+
+5. 本人を呼ぶコマンドを、`PATH` の通った場所にリンクする
 
     ```sh
     ln -s ~/path/to/cc-notifier/hooks/cc-notify.mjs ~/.local/bin/cc-notify
     ```
 
-設定のファイルが無いマシンでは、何も送らない。フックは、何が起きても終了コード 0 で終わり、何も出力しない。
+設定のファイルが無いマシンでは、何も送らない。フックは、何が起きても終了コード 0 で終わり、何も出力しない（Antigravity には、何も変えないという返事の `{}` を返す）。
 
 ## 動き
 
@@ -66,6 +82,9 @@ Claude Code と Codex から使うスクリプトが 2 つある。Node.js だ�
 - セッションの名前は `~/.claude/sessions/*.json` から、ワークスペースの名前は `cmux workspace list --json` から取る
 - Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/cc-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、エージェントごとの生きているセッションを付けて送る。Codex のプロセスを見つけられなかったセッションは、終わりの出来事が届くまで（出来事が 7 日届かなければそこまで）、生きているものとして送る
 - `codex exec` は、会話記録の 1 行目にある起動のしかた（`source`、`originator`）で見分けて、送らない。会話記録を読めないセッションは、人が向き合っているものとして送る
+- Antigravity（`agy`）は、入力を受け取った合図のフックが無いので、手番の最初のモデル呼び出しの前（`PreInvocation` の `invocationNum` が 0）を手番の始まりにする。手番の最後の発言と長さは、会話記録（`transcript.jsonl`）から読む。サブエージェントの会話（`rootConversationId` が違う）は、親の会話のセッションの中の出来事として扱う
+- Antigravity には、セッションの終わりのフックが無い。フックが `~/.cache/cc-notifier/sessions/agy/` にプロセスを書き残し、プロセスが終わったセッションは、同じマシンの次の出来事で消える
+- `agy -p`（`--print`、`--prompt`）は、プロセスの引数で見分けて、送らない
 - `claude -p` と Agent SDK は、セッションのファイルの `entrypoint`（`sdk-cli` など）で見分けて、送らない（`kind` は、`claude -p` でも `interactive` になる）。Remote Control につながっているセッションは、`entrypoint` が何であっても送る
 - Claude Code のセッションの一覧は `~/.claude/sessions/` から読む。`CLAUDE_CONFIG_DIR` で別のディレクトリを使ったことがあれば、それも読む（使ったディレクトリは `~/.cache/cc-notifier/claude-config-dirs/` に書き残す）
 - Codex のセッションには名前と開く URL を付けない。通知をタップするとアプリが開く
@@ -89,7 +108,7 @@ cc-notify help "本番の DB に書く許可が要ります"
 | `cc-notifier-hook.mjs`、`cc-notify.mjs` | 入口 |
 | `lib.mjs` | どのエージェントにも共通の部品（設定、送る内容、動いているセッションの一覧、プロセス） |
 | `agents/index.mjs` | 対応しているエージェントの一覧と、エージェントの定義の項目 |
-| `agents/claude.mjs`、`agents/codex.mjs` | エージェントごとの定義 |
+| `agents/claude.mjs`、`agents/codex.mjs`、`agents/agy.mjs` | エージェントごとの定義 |
 
 ## 確かめる
 
