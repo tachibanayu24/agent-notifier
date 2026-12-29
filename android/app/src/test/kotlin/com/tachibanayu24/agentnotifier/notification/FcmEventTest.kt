@@ -156,6 +156,7 @@ class FcmEventTest {
         assert(pairs.all { (kind, agent) -> isSummary(summaryKey(kind, agent).tag) })
         // セッションの通知を、見出しと取り違えない
         assert(!isSummary("0f3c9e3a-session"))
+        assert(!isSummary("summary"))
         assertEquals(groupOf(NotifyKind.Wait, null), groupOf(NotifyKind.Wait, ""))
     }
 
@@ -232,12 +233,12 @@ class FcmEventTest {
         val wait = FcmEvent.Notify(NotifyKind.Wait, "t", "b", null, "s1", at = 10L, ended = listOf("dead"))
         assertEquals(
             listOf(NotificationAction.Cancel(notificationKey("dead", NotifyKind.Wait), notAfter = 10L)),
-            planNotifications(wait, lastAt = 20L),
+            planNotifications(wait, LastEvent(20L)),
         )
-        assertEquals(emptyList<NotificationAction>(), planNotifications(FcmEvent.Sync("s1", "idle", at = 10L), lastAt = 20L))
-        // 同じ時刻と、時刻の無い知らせ（呼び出しなど）は反映する
-        assertEquals(1, planNotifications(wait.copy(at = 20L, ended = emptyList()), lastAt = 20L).size)
-        assertEquals(1, planNotifications(wait.copy(at = null, ended = emptyList()), lastAt = 20L).size)
+        assertEquals(emptyList<NotificationAction>(), planNotifications(FcmEvent.Sync("s1", "idle", at = 10L), LastEvent(20L)))
+        // 同じ時刻の別の出来事と、時刻の無い知らせ（呼び出しなど）は反映する
+        assertEquals(1, planNotifications(wait.copy(at = 20L, ended = emptyList()), LastEvent(20L)).size)
+        assertEquals(1, planNotifications(wait.copy(at = null, ended = emptyList()), LastEvent(20L)).size)
     }
 
     @Test
@@ -247,11 +248,11 @@ class FcmEventTest {
         val up = FcmEvent.parse(data + mapOf("kind" to "done", "title" to "[UP] mini", "at" to "20")) as FcmEvent.Notify
         // 復帰（at=20）のあとに、その前の途絶え（at=10）が届いても出さない
         val times = rememberEventTime(emptyMap(), up)
-        assertEquals(emptyList<NotificationAction>(), planNotifications(down, lastAt = times["machine:mini"]))
+        assertEquals(emptyList<NotificationAction>(), planNotifications(down, times["machine:mini"]))
         // もう一度途絶えたあとに、送り直された前の復帰が届いても、新しい途絶えを消さない
         val again = down.copy(at = 30L)
-        assertEquals(1, planNotifications(again, lastAt = times["machine:mini"]).size)
-        assertEquals(emptyList<NotificationAction>(), planNotifications(up, lastAt = rememberEventTime(times, again)["machine:mini"]))
+        assertEquals(1, planNotifications(again, times["machine:mini"]).size)
+        assertEquals(emptyList<NotificationAction>(), planNotifications(up, rememberEventTime(times, again)["machine:mini"]))
     }
 
     @Test
@@ -265,13 +266,41 @@ class FcmEventTest {
     @Test
     fun remembersTheLatestTimePerSession() {
         var times = rememberEventTime(emptyMap(), FcmEvent.Sync("s1", "working", at = 20L, ended = listOf("dead")))
-        assertEquals(mapOf("s1" to 20L, "dead" to 20L), times)
+        assertEquals(mapOf("s1" to LastEvent(20L), "dead" to LastEvent(20L)), times)
         times = rememberEventTime(times, FcmEvent.Sync("s1", "idle", at = 10L))
-        assertEquals(20L, times["s1"])
+        assertEquals(20L, times["s1"]?.at)
         assertEquals(times, rememberEventTime(times, FcmEvent.Sync("s2", "idle")))
         // 上限を超えたら、古いものから忘れる
         times = rememberEventTime(times, FcmEvent.Sync("s3", "idle", at = 30L), limit = 2)
         assertEquals(setOf("s3"), times.keys - setOf("s1", "dead"))
         assertEquals(2, times.size)
+    }
+
+    @Test
+    fun redeliveredEventIsIgnored() {
+        val data = mapOf("type" to "notify", "kind" to "wait", "title" to "t", "body" to "b", "url" to "", "session_id" to "s1", "at" to "20")
+        val wait = FcmEvent.parse(data + ("event_id" to "a")) as FcmEvent.Notify
+        assertEquals("a", wait.eventId)
+        assertNull((FcmEvent.parse(data) as FcmEvent.Notify).eventId)
+        var last = rememberEventTime(emptyMap(), wait)
+        // FCM が受け付けたあとに応答だけが失われると、同じ出来事がもう一度届く。本人が消した通知を出し直さない
+        assertEquals(emptyList<NotificationAction>(), planNotifications(wait, last["s1"]))
+        // 同じミリ秒の別の出来事は反映する。そのあとに前の出来事が届いても、反映しない
+        val sync = FcmEvent.parse(mapOf("type" to "sync", "session_id" to "s1", "state" to "working", "at" to "20", "event_id" to "b"))!!
+        assertEquals(1, planNotifications(sync, last["s1"]).size)
+        last = rememberEventTime(last, sync)
+        assertEquals(LastEvent(20L, setOf("a", "b")), last["s1"])
+        assertEquals(emptyList<NotificationAction>(), planNotifications(wait, last["s1"]))
+        // 時刻が進んだら、前の時刻の ID は要らない
+        assertEquals(LastEvent(30L, setOf("c")), rememberEventTime(last, wait.copy(at = 30L, eventId = "c"))["s1"])
+    }
+
+    @Test
+    fun lastEventSurvivesStorage() {
+        for (last in listOf(LastEvent(20L), LastEvent(20L, setOf("a", "b,c")))) assertEquals(last, LastEvent.parse(last.toText()))
+        // 前のバージョンのアプリは、時刻だけを数値で残していた
+        assertEquals(LastEvent(20L), LastEvent.parse(20L))
+        assertNull(LastEvent.parse("broken"))
+        assertNull(LastEvent.parse(null))
     }
 }

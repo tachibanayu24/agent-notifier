@@ -15,10 +15,13 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.tachibanayu24.agentnotifier.data.BackendClientHolder
 import com.tachibanayu24.agentnotifier.data.SessionsJson
+import com.tachibanayu24.agentnotifier.notification.Notifier
+import com.tachibanayu24.agentnotifier.notification.NotifyKind
+import com.tachibanayu24.agentnotifier.notification.fetchSessions
 import java.util.concurrent.TimeUnit
 
 /**
- * backend からセッションの一覧と利用枠を取り、置かれているウィジェットの状態に書く。
+ * backend からセッションの一覧と利用枠を取り、置かれているウィジェットの状態に書く。用済みになった確認待ちの通知も消す。
  * FCM の受信とウィジェットの追加で 1 回、置かれている間は 15 分ごとに走る
  */
 class WidgetSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -28,17 +31,18 @@ class WidgetSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val manager = GlanceAppWidgetManager(ctx)
         val sessionIds = manager.getGlanceIds(AgentNotifierWidget::class.java)
         val usageIds = manager.getGlanceIds(UsageWidget::class.java)
-        if (sessionIds.isEmpty() && usageIds.isEmpty()) {
-            cancelPeriodic(ctx)
-            return Result.success()
-        }
+        if (sessionIds.isEmpty() && usageIds.isEmpty()) cancelPeriodic(ctx)
+        // 一覧は、ウィジェットに描くためのほかに、用済みになった確認待ちの通知を消すためにも取る
+        val needsSessions = sessionIds.isNotEmpty() || Notifier.shownTimes(ctx).keys.any { it.id == NotifyKind.Wait.notificationId }
+        if (!needsSessions && usageIds.isEmpty()) return Result.success()
         // 未設定なら描くものが無い。再試行もしない
         val client = BackendClientHolder.ensure(ctx) ?: return Result.success()
         val now = System.currentTimeMillis()
 
         // 置かれていないウィジェットの分は取りに行かない。片方が取れなくても、取れたほうは描く
         var failed = false
-        if (sessionIds.isNotEmpty()) client.listSessions().onFailure { failed = true }.onSuccess { sessions ->
+        if (needsSessions) fetchSessions(ctx, client).onFailure { failed = true }.onSuccess { sessions ->
+            if (sessionIds.isEmpty()) return@onSuccess
             val json = SessionsJson.codec.encodeToString(
                 WidgetState.serializer(),
                 WidgetState(rows = buildWidgetRows(sessions), lastSyncMs = now),

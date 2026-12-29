@@ -1,30 +1,42 @@
 package com.tachibanayu24.agentnotifier.notification
 
+import com.tachibanayu24.agentnotifier.data.Session
 import com.tachibanayu24.agentnotifier.data.httpsUrl
 
 /** FCM の data メッセージを解釈した結果。Android に依存しない */
 sealed interface FcmEvent {
+    val sessionId: String
+
+    /** もとになった出来事が起きた時刻（ミリ秒）。順序の無い知らせでは null */
+    val at: Long?
+
+    /** 一緒に知らされた、一覧から消えたセッション。前のバージョンのバックエンドだけが付ける */
+    val ended: List<String>
+
+    /** もとになった出来事の ID。同じ出来事の再配信を見分ける。セッションの知らせでなければ null */
+    val eventId: String?
+
     data class Notify(
         val kind: NotifyKind,
         val title: String,
         val body: String,
         /** 空文字は null にする。null ならタップで自分のアプリを開く */
         val url: String?,
-        val sessionId: String,
+        override val sessionId: String,
         /** 通知のもとになったセッションのエージェント。セッションの通知でなければ null */
         val agent: String? = null,
-        /** もとになった出来事が起きた時刻（ミリ秒）。セッションとマシンの停止、復帰の通知に付く。順序の無い通知では null */
-        val at: Long? = null,
-        /** この出来事で一覧から消えた、ほかのセッション */
-        val ended: List<String> = emptyList(),
+        override val at: Long? = null,
+        override val ended: List<String> = emptyList(),
+        override val eventId: String? = null,
     ) : FcmEvent
 
     data class Sync(
-        val sessionId: String,
-        /** working / waiting / idle / ended。unchanged は、状態を伝えず、消えたセッション（ended）だけを伝える */
+        override val sessionId: String,
+        /** working / waiting / idle / ended。unchanged は、状態を伝えず、一覧を取り直させるだけ */
         val state: String,
-        val at: Long? = null,
-        val ended: List<String> = emptyList(),
+        override val at: Long? = null,
+        override val ended: List<String> = emptyList(),
+        override val eventId: String? = null,
     ) : FcmEvent
 
     companion object {
@@ -32,6 +44,7 @@ sealed interface FcmEvent {
             val sessionId = data["session_id"].orEmpty()
             val at = data["at"]?.toLongOrNull()
             val ended = data["ended"].orEmpty().split(',').filter { it.isNotBlank() }
+            val eventId = data["event_id"]?.takeIf { it.isNotBlank() }
             return when (data["type"]) {
                 "notify" -> {
                     val kind = NotifyKind.entries.firstOrNull { it.wire == data["kind"] } ?: return null
@@ -44,9 +57,10 @@ sealed interface FcmEvent {
                         agent = data["agent"]?.takeIf { it.isNotBlank() },
                         at = at,
                         ended = ended,
+                        eventId = eventId,
                     )
                 }
-                "sync" -> Sync(sessionId = sessionId, state = data["state"].orEmpty(), at = at, ended = ended)
+                "sync" -> Sync(sessionId = sessionId, state = data["state"].orEmpty(), at = at, ended = ended, eventId = eventId)
                 else -> null
             }
         }
@@ -78,8 +92,8 @@ enum class NotifyKind(
     Help("help", 3, "help", "呼び出し", "LLM が本人を呼んでいる", urgent = true, vibration = listOf(0, 500, 200, 500, 200, 500)),
 }
 
-/** 束の見出しの通知に付ける tag。セッションの ID と重ならない値にする */
-const val SUMMARY_TAG = "summary"
+/** 束の見出しの通知に付ける tag の先頭。セッションの ID に使われない `:` を入れて、重ならないようにする */
+const val SUMMARY_TAG = "summary:"
 
 /**
  * 種類とエージェントごとの束。端末は、同じアプリの通知を 1 つに束ねるので、自分で束を作って分ける。
@@ -90,9 +104,9 @@ fun groupOf(kind: NotifyKind, agent: String?): String =
 
 /** 束の見出しの識別子。tag が `SUMMARY_TAG` で始まる */
 fun summaryKey(kind: NotifyKind, agent: String?): NotificationKey =
-    NotificationKey(tag = if (agent.isNullOrBlank()) SUMMARY_TAG else "$SUMMARY_TAG:$agent", id = kind.notificationId)
+    NotificationKey(tag = SUMMARY_TAG + agent.orEmpty(), id = kind.notificationId)
 
-fun isSummary(tag: String?): Boolean = tag == SUMMARY_TAG || tag?.startsWith("$SUMMARY_TAG:") == true
+fun isSummary(tag: String?): Boolean = tag?.startsWith(SUMMARY_TAG) == true
 
 /**
  * 中身が無くなった束の見出し。見出しだけが残らないように消す。
@@ -130,26 +144,24 @@ sealed interface NotificationAction {
 
 /**
  * 受け取ったイベントに対して、通知をどう出し消しするかを決める。
- * `lastAt` は、同じセッションで最後に反映した出来事の時刻。FCM は届く順を保証しないので、
- * それより前に起きた出来事の知らせでは、そのセッションの通知を出しも消しもしない（答えたあとの確認待ちを出し直さない）
+ * `last` は、同じセッションに最後に反映した出来事。FCM は届く順を保証せず、同じ知らせを 2 回届けることもあるので、
+ * それより前に起きた出来事と、もう反映した出来事の知らせでは、そのセッションの通知を出しも消しもしない
+ * （答えたあとの確認待ちや、本人が消した通知を出し直さない）
  */
-fun planNotifications(event: FcmEvent, lastAt: Long? = null): List<NotificationAction> {
-    val (sessionId, at, ended) = when (event) {
-        is FcmEvent.Notify -> Triple(event.sessionId, event.at, event.ended)
-        is FcmEvent.Sync -> Triple(event.sessionId, event.at, event.ended)
-    }
-    val stale = at != null && lastAt != null && at < lastAt
+fun planNotifications(event: FcmEvent, last: LastEvent? = null): List<NotificationAction> {
+    val sessionId = event.sessionId
+    val at = event.at
     return buildList {
         // 確認待ちのまま落ちたセッションの通知を残さない
-        addAll(ended.filter { it != sessionId }.map { cancelWait(it, at) })
-        if (stale) return@buildList
+        addAll(event.ended.filter { it != sessionId }.map { cancelWait(it, at) })
+        if (last?.covers(at, event.eventId) == true) return@buildList
         when (event) {
             is FcmEvent.Notify -> {
                 // 完了したら、同じセッションの待機は用済み。呼び出しは、本人が見るまで残す
                 if (event.kind == NotifyKind.Done) add(cancelWait(sessionId, at))
                 add(NotificationAction.Show(event, notificationKey(sessionId, event.kind)))
             }
-            // unchanged は、反映されなかった出来事に付いてきた、消えたセッションの知らせ
+            // unchanged は、一覧を取り直させるだけで、このセッションの状態は伝えない
             is FcmEvent.Sync -> if (event.state != "waiting" && event.state != "unchanged") add(cancelWait(sessionId, at))
         }
     }
@@ -157,3 +169,19 @@ fun planNotifications(event: FcmEvent, lastAt: Long? = null): List<NotificationA
 
 private fun cancelWait(sessionId: String, at: Long?) =
     NotificationAction.Cancel(notificationKey(sessionId, NotifyKind.Wait), notAfter = at)
+
+/** セッションの ID に使われる文字だけか。`machine:`、`usage:` で始まる、セッションでない通知と見分ける */
+private val SESSION_ID = Regex("[A-Za-z0-9_-]+")
+
+/**
+ * 取り直した一覧で、もう本人を待っていないと分かった `[WAIT]` と `[FAIL]` を消す。消す知らせが届かなかったときのため。
+ * `shown` は、一覧を取り始める前に出ていた通知と、そのもとになった出来事の時刻。通知が出たときには、その出来事は一覧に
+ * 反映されているので、あとから取った一覧のほうが新しい。取っているあいだに出た通知は、時刻が後なので消えない
+ */
+fun settledWaits(shown: Map<NotificationKey, Long?>, sessions: List<Session>): List<NotificationAction> {
+    val waiting = sessions.filter { it.hasNotice }.map { it.sessionId }.toSet()
+    return shown.filter { (key, at) ->
+        // 時刻の無いものは、セッションの通知ではない（利用枠、テスト通知）
+        at != null && key.id == NotifyKind.Wait.notificationId && SESSION_ID.matches(key.tag) && key.tag !in waiting
+    }.map { (key, at) -> NotificationAction.Cancel(key, notAfter = at) }
+}
