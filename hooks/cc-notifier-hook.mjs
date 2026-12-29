@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Claude Code と Codex のフックから呼ばれ、セッションに起きたことを cc-notifier のバックエンドへ送る。
-//   cc-notifier-hook.mjs <エージェント>    claude（省いたときも）、codex。一覧は agents/index.mjs
+// エージェント（Claude Code、Codex、Antigravity）のフックから呼ばれ、セッションに起きたことを cc-notifier のバックエンドへ送る。
+//   cc-notifier-hook.mjs <エージェント>    claude（省いたときも）、codex、agy。一覧は agents/index.mjs
 //
 // 設定は ~/.config/cc-notifier/env（CC_NOTIFIER_BACKEND_URL、CC_NOTIFIER_SHARED_SECRET、
 // 任意で CC_NOTIFIER_MACHINE）。無いマシンでは何もしない。
@@ -133,4 +133,11 @@ async function main() {
   if (restore && !res?.ok) addWaiting(marker, restore)
 }
 
-main().catch(() => {}).finally(() => process.exit(0))
+main()
+  .catch(() => {})
+  .finally(() => {
+    // 返事を待つエージェントには、送れたかどうかに関係なく、何も変えないという返事を返す
+    const reply = AGENTS[process.argv[2] ?? 'claude']?.reply
+    if (reply) process.stdout.write(reply, () => process.exit(0))
+    else process.exit(0)
+  })

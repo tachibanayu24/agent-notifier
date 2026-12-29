@@ -275,7 +275,7 @@ test('手番の終わりを、設定にあるバックエンドへ送る', async
   assert.equal(received[0].body.message, '終わり')
   assert.ok(Math.abs(received[0].body.at - Date.now()) < 60_000)
   // Claude Code のセッションのディレクトリが無いマシンでは、Claude Code の一覧は分からない
-  assert.deepEqual(received[0].body.alive, { codex: [] })
+  assert.deepEqual(received[0].body.alive, { codex: [], agy: [] })
   assert.equal(received[0].body.url, 'https://claude.ai/code/session_01X')
 })
 
@@ -470,7 +470,7 @@ test('セッションのディレクトリは、CLAUDE_CONFIG_DIR に合わせ�
   writeFileSync(join(dir, 'sessions/1.json'), JSON.stringify({ sessionId: 's1', name: '別の設定', pid: process.pid }))
   await runHook({ hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: '/x' }, tmp, { CLAUDE_CONFIG_DIR: dir })
   assert.equal(received[0].body.name, '別の設定')
-  assert.deepEqual(received[0].body.alive, { claude: ['s1'], codex: [] })
+  assert.deepEqual(received[0].body.alive, { claude: ['s1'], codex: [], agy: [] })
 })
 
 test('再開を送っているあいだに届いた次の確認待ちは、消さない', async (t) => {
