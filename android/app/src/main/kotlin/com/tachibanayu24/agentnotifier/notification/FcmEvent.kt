@@ -109,6 +109,15 @@ data class NotificationKey(val tag: String, val id: Int)
 fun notificationKey(sessionId: String, kind: NotifyKind): NotificationKey =
     NotificationKey(tag = sessionId, id = kind.notificationId)
 
+/**
+ * 出ている通知が、`at` より後の出来事で出たものか。出ていない、時刻が分からないときは false。
+ * `shownAt` は、出ている通知ごとの、もとになった出来事の時刻（分からなければ null）
+ */
+fun isNewerThan(shownAt: Map<NotificationKey, Long?>, key: NotificationKey, at: Long?): Boolean {
+    val shown = shownAt[key] ?: return false
+    return at != null && shown > at
+}
+
 sealed interface NotificationAction {
     data class Show(val event: FcmEvent.Notify, val key: NotificationKey) : NotificationAction
 

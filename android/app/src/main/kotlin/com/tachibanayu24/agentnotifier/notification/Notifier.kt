@@ -42,7 +42,7 @@ object Notifier {
         for (action in actions) {
             when (action) {
                 is NotificationAction.Cancel -> {
-                    if (isNewerThan(nm, action.key, action.notAfter)) continue
+                    if (isNewerThan(shownTimes(nm), action.key, action.notAfter)) continue
                     nm.cancel(action.key.tag, action.key.id)
                     canceled += action.key
                 }
@@ -61,13 +61,12 @@ object Notifier {
         for (key in emptySummaries(active, shown)) nm.cancel(key.tag, key.id)
     }
 
-    /** 出ている通知が、`at` より後の出来事で出たものか。出ていない、時刻が分からないときは false */
-    private fun isNewerThan(nm: NotificationManagerCompat, key: NotificationKey, at: Long?): Boolean {
-        if (at == null) return false
-        val shown = nm.activeNotifications.firstOrNull { it.tag == key.tag && it.id == key.id } ?: return false
-        val shownAt = shown.notification.extras.getLong(EXTRA_AT, 0L)
-        return shownAt > at
-    }
+    /** 出ている通知ごとの、もとになった出来事の時刻。時刻の無い通知は null */
+    private fun shownTimes(nm: NotificationManagerCompat): Map<NotificationKey, Long?> =
+        nm.activeNotifications.associate { shown ->
+            val at = shown.notification.extras.getLong(EXTRA_AT, 0L).takeIf { it > 0L }
+            NotificationKey(shown.tag.orEmpty(), shown.id) to at
+        }
 
     private const val EXTRA_AT = "com.tachibanayu24.agentnotifier.at"
 
