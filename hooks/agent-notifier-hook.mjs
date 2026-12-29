@@ -74,7 +74,8 @@ async function main() {
 
   // `sent` は実際に送る出来事。`restore` は、送れなかったときに戻す目印
   let sent = event
-  let message = agent.messageFor(input, event)
+  // 確認待ちの本文は、目印に書くので先に作る。ほかの本文（会話記録を読むものがある）は、送ると決まってから作る
+  let message = event === 'wait' ? agent.messageFor(input, event) : null
   let restore = null
   // 確認待ちの目印は、設定やプロセスを調べる前に書く。並んで動く、ほかの待ちの答えのフックが、
   // この待ちを見落として再開を送ると、先に始まったこのフックの確認待ちは、古い出来事として捨てられる
@@ -90,6 +91,7 @@ async function main() {
   const session = agent.open(input, event, where)
   if (session === false) return cancel()
 
+  if (event !== 'wait') message = agent.messageFor(input, event)
   if (event === 'wait') {
     // 目印は書いてある
   } else if (event === 'resume') {
