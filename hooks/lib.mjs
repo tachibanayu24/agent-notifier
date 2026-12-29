@@ -424,7 +424,7 @@ export function buildHelp(message, { agent, env, config, cwd, workspace }) {
     cwd,
     workspace,
     session_id: (agent && env[agent.sessionEnv]) || null,
-    url: agent?.url(env) ?? null,
+    url: agent?.url(env, null) ?? null,
     message: clip(message, MESSAGE_LIMIT),
   }
 }
@@ -445,7 +445,7 @@ export function buildEvent(event, input, { agent, at, env, config, name, workspa
     cwd: input.cwd || env.PWD || '/',
     workspace,
     name: name || null,
-    url: agent.url(env),
+    url: agent.url(env, input),
     message: (typeof message === 'string' && clip(message, MESSAGE_LIMIT)) || null,
     turn_seconds: event === 'stop' ? seconds : null,
     alive,
