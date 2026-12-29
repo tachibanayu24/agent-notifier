@@ -249,12 +249,13 @@ export const trackedDir = (home, agentId) => join(home, '.cache/agent-notifier/s
 /**
  * 動いているセッションとして書き残す。`found` は、エージェントのプロセス（`{pid, procStart}`）。
  * プロセスが分からなかったときも、分からないセッションがあることを書き残す。
+ * `extra` は、エージェントの定義が一緒に残すもの。次の出来事で書き直すと消える
  */
-export function remember(dir, sessionId, found) {
+export function remember(dir, sessionId, found, extra = {}) {
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `${sessionId}.json`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
+  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null, ...extra }))
   renameSync(`${path}.${process.pid}`, path)
 }
 

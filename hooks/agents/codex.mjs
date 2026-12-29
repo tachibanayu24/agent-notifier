@@ -3,12 +3,13 @@
 // Claude Code と違うところ。
 // - 確認待ちは、Notification ではなく PermissionRequest で届く
 // - 本人への質問には専用のフックが無いので、質問のツールが動く前の PreToolUse で拾う
+// - `/review` は、終わっても Stop を呼ばないので、設定の `notify` で拾う
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { execFileSync } from 'node:child_process'
 import { closeSync, openSync, readdirSync, readSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readSessions, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 const SESSION_ENV = 'CODEX_SESSION_ID'
@@ -81,24 +82,75 @@ export function turnSeconds(input, now) {
   return secondsSince(turnStartedAt(input.transcript_path, input.turn_id), now)
 }
 
-/**
- * `codex exec` のような、人が向き合っていないセッションか。記録の 1 行目にある、起動のしかたで見分ける。
- * `codex exec` のサブエージェントの記録は、`source` がサブエージェントの情報になるので、`originator` も見る。
- */
-export function isHeadless(transcriptPath) {
+/** 会話記録の 1 行目にある、セッションの起動のしかた（`source`、`originator`）。読めなければ空 */
+function readMeta(transcriptPath) {
   try {
     const fd = openSync(transcriptPath, 'r')
     try {
       const buffer = Buffer.alloc(HEAD_BYTES)
       const text = buffer.toString('utf8', 0, readSync(fd, buffer, 0, HEAD_BYTES, 0))
-      const { source, originator } = JSON.parse(text.split('\n', 1)[0]).payload ?? {}
-      return source === 'exec' || originator === 'codex_exec'
+      return JSON.parse(text.split('\n', 1)[0]).payload ?? {}
     } finally {
       closeSync(fd)
     }
   } catch {
-    return false
+    return {}
   }
+}
+
+/**
+ * `codex exec` のような、人が向き合っていないセッションか。記録の 1 行目にある、起動のしかたで見分ける。
+ * `codex exec` のサブエージェントの記録は、`source` がサブエージェントの情報になるので、`originator` も見る。
+ */
+export function isHeadless(transcriptPath) {
+  const { source, originator } = readMeta(transcriptPath)
+  return source === 'exec' || originator === 'codex_exec'
+}
+
+/** `/review` の手番か。レビューは子スレッドで動き、フックには子スレッドの会話記録が届く（`session_id` は元のセッションのもの） */
+export const isReview = (transcriptPath) => readMeta(transcriptPath).source?.subagent === 'review'
+
+/** `/review` の結果（JSON）を、画面に出るものに近い、全体の評価と指摘の題にする。決まった形でなければ、そのまま返す */
+export function reviewMessage(text) {
+  try {
+    const { overall_explanation: overall, findings } = JSON.parse(text)
+    const titles = (Array.isArray(findings) ? findings : []).filter((f) => typeof f?.title === 'string').map((f) => `- ${f.title}`)
+    return [overall, ...titles].filter((v) => typeof v === 'string' && v.trim()).join('\n') || text
+  } catch {
+    return text ?? null
+  }
+}
+
+/**
+ * 設定の `notify` で届いた手番の終わりを、Stop のフックの入力に直す。送らないものは null。
+ * `notify` は、Stop が届くふつうの手番や、Codex が自分で使う手番（題を付ける、など）でも呼ばれる。
+ * 入力のときに書き残した、終わりを待っている `/review` の手番だけを通す。
+ * `thread-id` はレビュー用の子スレッドのものなので、手番の ID で元のセッションを引く
+ */
+export function notified(payload, { home }) {
+  if (payload?.type !== 'agent-turn-complete' || !payload['turn-id']) return null
+  const session = readSessions(sessionsDir(home)).sessions.find((s) => s.review?.turn_id === payload['turn-id'])
+  if (!session) return null
+  return {
+    ...session.review,
+    hook_event_name: 'Stop',
+    session_id: session.sessionId,
+    last_assistant_message: reviewMessage(payload['last-assistant-message']),
+  }
+}
+
+/**
+ * セッションと一緒に書き残す、終わりを待っている `/review` の手番。無ければ空。
+ * 確認待ちとその答えは、残っているサブエージェントのものがレビューのあいだにも届くので、書き残したものを保つ
+ */
+function pendingReview(dir, input, event) {
+  if (event === 'prompt' && isReview(input.transcript_path)) {
+    const { turn_id, transcript_path, cwd } = input
+    return { review: { turn_id, transcript_path, cwd } }
+  }
+  if (event !== 'wait' && event !== 'resume') return {}
+  const review = readSessions(dir).sessions.find((s) => s.sessionId === input.session_id)?.review
+  return review ? { review } : {}
 }
 
 const ID = /^[\w-]+$/
@@ -151,6 +203,7 @@ export const codex = {
   messageFor,
   turnSeconds,
   url: sessionUrl,
+  notified,
   // Codex は、この 2 つのフックを長くても 3 秒で打ち切る
   hurried: (input) => input.hook_event_name === 'Interrupt' || input.hook_event_name === 'SessionEnd',
   open(input, event, { home }) {
@@ -162,7 +215,7 @@ export const codex = {
     const process = findAncestor([codex.command])
     const daemon = process !== null && isDaemon(processArgs(process.pid))
     if (event === 'end') forget(dir, input.session_id)
-    else remember(dir, input.session_id, daemon ? null : process)
+    else remember(dir, input.session_id, daemon ? null : process, pendingReview(dir, input, event))
     return { name: null, detached: daemon }
   },
   aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),

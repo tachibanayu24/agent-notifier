@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // エージェント（Claude Code、Codex、Antigravity）のフックから呼ばれ、セッションに起きたことを agent-notifier のバックエンドへ送る。
 //   agent-notifier-hook.mjs <エージェント>    claude（省いたときも）、codex、agy。一覧は agents/index.mjs
+//   agent-notifier-hook.mjs codex <JSON>     Codex の `notify` から呼ばれたとき。JSON は Codex が最後の引数に足す
 //
 // 設定は ~/.config/agent-notifier/env（AGENT_NOTIFIER_BACKEND_URL、AGENT_NOTIFIER_SHARED_SECRET、
 // 任意で AGENT_NOTIFIER_MACHINE）。無いマシンでは何もしない。
@@ -62,7 +63,7 @@ async function main() {
   const at = Date.now()
   const agent = AGENTS[process.argv[2] ?? 'claude']
   if (!agent) return
-  const raw = await readStdin()
+  const raw = agent.notified && process.argv.length > 3 ? agent.notified(JSON.parse(process.argv[3]), where) : await readStdin()
   received = raw
   const input = agent.normalize ? agent.normalize(raw) : raw
   if (typeof input?.session_id !== 'string' || !/^[\w-]+$/.test(input.session_id)) return

@@ -44,6 +44,18 @@
 
     Codex は、信頼していないフックを動かさない。Codex の中で `/hooks` を開いて信頼する（cmux の中で起動した Codex では要らない）
 
+    Codex の `/review` は、終わっても `Stop` のフックを呼ばない。`/review` の完了も通知するには、`~/.codex/config.toml` に `notify` を足す。最初のテーブル（`[...]`）より前に書く。`~` は展開されないので、絶対パスで書く
+
+    ```toml
+    notify = ["node", "/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "codex"]
+    ```
+
+    `notify` に書けるコマンドは 1 つだけ。ChatGPT アプリの Computer Use が書いた `notify`（`SkyComputerUseClient` と `turn-ended`）があるときは、置き換えずに、`--previous-notify` と、コマンドを JSON の配列にした文字列を後ろに足す。Codex は両方を呼ぶ
+
+    ```toml
+    notify = ["/…/SkyComputerUseClient", "turn-ended", "--previous-notify", '["node","/path/to/agent-notifier/hooks/agent-notifier-hook.mjs","codex"]']
+    ```
+
 4. Antigravity も使うなら、`~/.gemini/config/hooks.json` に、名前を付けたフックの定義を足す。コマンドの最後にエージェントの名前（`agy`）を付ける。Antigravity の形式では、`SessionStart`、`PreInvocation`、`Stop` はコマンドを直接並べ、`PreToolUse` と `PostToolUse` は `matcher` で質問のツールだけに絞る
 
     ```json
@@ -77,6 +89,7 @@
 - バックエンドに届かなかった出来事（つながらない、5xx）は、もう 1 回だけ送る。それでも届かなければ、あきらめる
 - 送り先は `https://` だけ（共有シークレットを平文で流さないため）。このマシン自身（`http://localhost`、`http://127.0.0.1`）は例外
 - Codex の質問のツールには、答えを待つもの（`request_user_input`）と、質問を出してすぐ終わるもの（`request_user_input_async`）がある。後者は、ツールが終わっても手番が終わっても答えが出ていないので、本人の次の入力まで確認待ちのままにする。その手番の終わりは送らない。ただし、質問から 30 秒より後に終わった手番（答えを待たずに作業を続けた）は、最後の発言を本文にして、確認待ちを送り直す
+- Codex の `notify` は、`/review` だけでなく、ふつうの手番や、Codex がセッションの題を付ける手番が終わったときにも呼ばれる。`/review` の入力（UserPromptSubmit）のときに、手番の ID を `~/.cache/agent-notifier/sessions/codex/<セッション ID>.json` に書き残し、`notify` の `turn-id` がそれと一致したときだけ、手番の終わりとして送る（`thread-id` は、レビュー用の子スレッドのもの）。ふつうの手番の終わりは、Stop だけで送る
 - 引数なしで起動した `codex` は、常駐の `codex app-server` の下でフックを呼ぶ。環境変数が別の端末のものなので、ワークスペースの名前は付けず（題はディレクトリ名になる）、プロセスからセッションの生死を決めない
 - サブエージェントのフック（`agent_id` が付く）は、確認待ちとその答えだけを送る。サブエージェントが指示を受けた、終わった、失敗した、は、セッションの手番の始まりや終わりではない
 - 出来事には、フックが呼ばれた時刻を付ける。バックエンドは、この時刻の順に反映する
