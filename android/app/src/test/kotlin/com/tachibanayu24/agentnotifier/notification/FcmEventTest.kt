@@ -171,6 +171,8 @@ class FcmEventTest {
             null to NotificationKey("other", 9),
         )
         assertEquals(listOf(waitCodex), emptySummaries(active))
+        // いま通知を出したばかりの束は、中身がまだ一覧に入っていなくても、見出しを消さない
+        assertEquals(emptyList<NotificationKey>(), emptySummaries(active, shown = setOf(groupOf(NotifyKind.Wait, "codex"))))
         assertEquals(emptyList<NotificationKey>(), emptySummaries(emptyList()))
     }
 

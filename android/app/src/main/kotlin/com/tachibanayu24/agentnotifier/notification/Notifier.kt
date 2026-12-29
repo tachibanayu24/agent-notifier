@@ -38,6 +38,7 @@ object Notifier {
     fun apply(context: Context, actions: List<NotificationAction>) {
         val nm = NotificationManagerCompat.from(context)
         val canceled = mutableSetOf<NotificationKey>()
+        val shown = mutableSetOf<String>()
         for (action in actions) {
             when (action) {
                 is NotificationAction.Cancel -> {
@@ -45,14 +46,19 @@ object Notifier {
                     nm.cancel(action.key.tag, action.key.id)
                     canceled += action.key
                 }
-                is NotificationAction.Show -> show(context, nm, action.event, action.key)
+                is NotificationAction.Show -> {
+                    show(context, nm, action.event, action.key)
+                    shown += groupOf(action.event.kind, action.event.agent)
+                }
             }
         }
         // 消した直後は、まだ出ている一覧に残っていることがあるので、消したものは除いて数える
         val active = nm.activeNotifications
             .filter { NotificationKey(it.tag.orEmpty(), it.id) !in canceled }
             .map { it.notification.group to NotificationKey(it.tag.orEmpty(), it.id) }
-        for (key in emptySummaries(active)) nm.cancel(key.tag, key.id)
+        // 出した直後の通知は、まだ一覧に入っていないことがある。いま出した束の見出しは消さない
+        // （見出しを消すと、端末は、これから出る中身も一緒に消す）
+        for (key in emptySummaries(active, shown)) nm.cancel(key.tag, key.id)
     }
 
     /** 出ている通知が、`at` より後の出来事で出たものか。出ていない、時刻が分からないときは false */

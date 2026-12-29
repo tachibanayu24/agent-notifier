@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { actorOf, addWaiting, backendUrl, buildEvent, clearWaiting, clearWaitingAtStop, clip, loadConfig, readWaiting, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
+import { actorOf, addWaiting, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingAtStop, clip, loadConfig, readWaiting, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -72,19 +72,28 @@ async function main() {
   // セッションの手番の始まりや終わりではない。本人に関係するのは、確認待ちとその答えだけ
   if (actorOf(input) !== '' && event !== 'wait' && event !== 'resume') return
 
-  const config = loadConfig(CONFIG)
-  const url = backendUrl(config)
-  if (!url || !config.AGENT_NOTIFIER_SHARED_SECRET) return
-
-  const session = agent.open(input, event, where)
-  if (session === false) return
-
   // `sent` は実際に送る出来事。`restore` は、送れなかったときに戻す目印
   let sent = event
-  let message = agent.messageFor(input, event)
+  // 確認待ちの本文は、目印に書くので先に作る。ほかの本文（会話記録を読むものがある）は、送ると決まってから作る
+  let message = event === 'wait' ? agent.messageFor(input, event) : null
   let restore = null
+  // 確認待ちの目印は、設定やプロセスを調べる前に書く。並んで動く、ほかの待ちの答えのフックが、
+  // この待ちを見落として再開を送ると、先に始まったこのフックの確認待ちは、古い出来事として捨てられる
+  const added = event === 'wait'
+    ? addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, 1000) : null })
+    : null
+  const cancel = () => added && dropWaiting(marker, added)
+
+  const config = loadConfig(CONFIG)
+  const url = backendUrl(config)
+  if (!url || !config.AGENT_NOTIFIER_SHARED_SECRET) return cancel()
+
+  const session = agent.open(input, event, where)
+  if (session === false) return cancel()
+
+  if (event !== 'wait') message = agent.messageFor(input, event)
   if (event === 'wait') {
-    addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, 1000) : null })
+    // 目印は書いてある
   } else if (event === 'resume') {
     const answered = takeWaiting(marker, waiting, input)
     if (!answered) return

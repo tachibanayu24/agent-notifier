@@ -124,6 +124,17 @@ export function addWaiting(dir, { actor, tool, message = null, untilPrompt = fal
   // 同時に動くほかのフックに、書きかけを読ませない
   writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool, message, ...(untilPrompt ? { untilPrompt } : {}) }))
   renameSync(`${path}.tmp`, path)
+  return path
+}
+
+/** 足したばかりの確認待ち（addWaiting が返したファイル）を取り消す。 */
+export function dropWaiting(dir, path) {
+  rmSync(path, { force: true })
+  try {
+    rmdirSync(dir)
+  } catch {
+    // ほかの待ちが残っている
+  }
 }
 
 /**
