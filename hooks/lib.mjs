@@ -158,10 +158,14 @@ export function addWaiting(dir, { quiet = false, ...entry }) {
 /** 足したばかりの確認待ち（addWaiting が返したファイル）を取り消す。 */
 export function dropWaiting(dir, path) {
   rmSync(path, { force: true })
+  removeIfEmpty(dir)
+}
+
+function removeIfEmpty(dir) {
   try {
     rmdirSync(dir)
   } catch {
-    // ほかの待ちが残っている
+    // ほかの待ちが残っている（前のバージョンの目印なら、もう無い）
   }
 }
 
@@ -194,11 +198,7 @@ export function takeWaiting(dir, waiting, input, find = answered) {
       list = readWaiting(dir)
       continue
     }
-    try {
-      rmdirSync(dir)
-    } catch {
-      // ほかの待ちが残っている（前のバージョンの目印なら、もう無い）
-    }
+    removeIfEmpty(dir)
     return taken
   }
   return []
@@ -217,11 +217,17 @@ export function announceWaiting(dir, { file }) {
 
 export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
 
-/** 確認待ちを、`keeps` が true を返すものだけを残して片付ける。残したものを古い順に返す */
+/**
+ * 確認待ちを、`keeps` が true を返すものだけを残して片付ける。残したものを古い順に返す。
+ * 一覧（`waiting`）を読んだあとに、ほかのフックが書いた待ちは消さない
+ */
 export function clearWaitingExcept(dir, waiting, keeps) {
-  const kept = (waiting ?? []).filter((w) => w.file !== null && keeps(w))
-  if (kept.length === 0) clearWaiting(dir)
-  else for (const w of waiting) if (!kept.includes(w)) rmSync(join(dir, w.file), { force: true })
+  const kept = []
+  for (const w of waiting ?? []) {
+    if (w.file !== null && keeps(w)) kept.push(w)
+    else claim(dir, w)
+  }
+  removeIfEmpty(dir)
   return kept
 }
 

@@ -622,6 +622,17 @@ test('本体が止まっても、サブエージェントの確認待ちの本�
   assert.deepEqual(received.slice(1).map((b) => [b.event, b.message]), [['wait', 'mcp__s__ask'], ['wait', '理由']])
 })
 
+test('本人の次の入力で本体への質問だけが片付いたら、残っているサブエージェントの確認待ちを出し直す', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([
+    subagentWait().ask,
+    { ...base, hook_event_name: 'PreToolUse', tool_name: 'request_user_input_async', tool_input: { questions: [{ title: 'q' }] } },
+    { ...base, hook_event_name: 'UserPromptSubmit' },
+  ])
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', '理由'], ['wait', 'q'], ['wait', '理由']])
+})
+
 test('本体が止まったあとに届いたサブエージェントの確認待ちも、答えが出たら待機に戻す', async (t) => {
   const { received, run } = await setup(t)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }

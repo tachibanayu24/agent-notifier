@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
-import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
+import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clearWaitingExcept, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -716,6 +716,41 @@ test('ほぼ同時に求めた許可は、通知が届くたびに 1 件ずつ�
   assert.equal(marks().filter((w) => !w.quiet).length, 2)
   await run(ran('touch b', 'sub2'), ran('touch a', 'sub1'))
   assert.deepEqual(events(), ['wait', 'wait', 'resume'])
+})
+
+test('ほぼ同時に求めた許可の通知が並んで届いても、どちらも知らせたものにする', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  for (let i = 0; i < 5; i++) {
+    await run(request('touch a', 'sub1'), request('touch b', 'sub2'))
+    age(tmp, 6000)
+    await Promise.all([run(notice()), run(notice())])
+    assert.equal(marks().filter((w) => !w.quiet).length, 2)
+    await run(batch('sub1'), batch('sub2'))
+  }
+  assert.equal(events().filter((e) => e === 'resume').length, 5)
+})
+
+test('MCP の入力に答えても、まだ待っている許可があれば、その本文で確認待ちを送り直す', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  await runHook(request('touch a', 'sub1'), tmp)
+  age(tmp, 6000)
+  for (const input of [notice(), notice('elicitation_dialog', 'Claude Code needs your input'), notice('elicitation_response')]) await runHook(input, tmp)
+  assert.deepEqual(received.map((r) => [r.body.event, r.body.message]), [
+    ['wait', 'Claude needs your permission'], ['wait', 'Claude Code needs your input'], ['wait', 'Claude needs your permission'],
+  ])
+})
+
+test('待ちを片付けるときに、一覧を読んだあとに書かれた待ちを消さない', () => {
+  const dir = join(tmp, 'waiting/s1')
+  addWaiting(dir, { actor: '', tool: 'Bash' })
+  const seen = readWaiting(dir)
+  writeFileSync(join(dir, '9999999999999-1.json'), JSON.stringify({ actor: 'sub1', tool: 'Bash' }))
+  assert.deepEqual(clearWaitingExcept(dir, seen, () => false), [])
+  assert.deepEqual(readWaiting(dir).map((w) => w.actor), ['sub1'])
+  clearWaitingExcept(dir, readWaiting(dir), () => false)
+  assert.equal(existsSync(dir), false)
 })
 
 test('知らせたことを書き直しているあいだに答えが出ても、目印を残さない', () => {

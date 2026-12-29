@@ -155,8 +155,12 @@ export function eventFor(input, waiting) {
   }
 }
 
+/** 許可の通知の文面（2.1.358）。許可を求めた時点では、通知の文面がまだ届いていない */
+const PERMISSION_MESSAGE = 'Claude needs your permission'
+
 /** 通知の本文。確認待ちでは通知の文面、手番の終わりでは最後の発言、失敗では画面に出たエラー。 */
 export function messageFor(input, event) {
+  if (event === 'request') return PERMISSION_MESSAGE
   if (event === 'wait') return input.message
   if (event === 'fail') return input.last_assistant_message || input.error_details || input.error
   // 本人以外が止めた手番では、止めた理由が届く
