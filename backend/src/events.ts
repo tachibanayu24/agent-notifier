@@ -201,8 +201,16 @@ export function parseHelp(body: unknown): HelpRequest | null {
   }
 }
 
-/** 呼び出しをまとめる単位に使う、ディレクトリの長さの上限。長いものは、違いの出やすい末尾を使う */
+/** 呼び出しをまとめる単位に、そのまま使うディレクトリの長さの上限 */
 const PLACE_LIMIT = 200
+
+/** 呼び出しをまとめる単位に使う、場所の名前。長いディレクトリは、全体のハッシュ（FNV-1a）を付けて切る */
+function placeOf(cwd: string): string {
+  if (cwd.length <= PLACE_LIMIT) return cwd
+  let hash = 0x811c9dc5
+  for (let i = 0; i < cwd.length; i++) hash = Math.imul(hash ^ cwd.charCodeAt(i), 0x01000193)
+  return `${clip(cwd, PLACE_LIMIT)}#${(hash >>> 0).toString(16)}`
+}
 
 export function helpNotification(h: HelpRequest, machineCount: number): Notification {
   return {
@@ -210,7 +218,7 @@ export function helpNotification(h: HelpRequest, machineCount: number): Notifica
     title: titleFor('help', h, machineCount),
     body: cut(h.message),
     url: h.url ?? '',
-    session_id: h.session_id ?? `help:${h.machine}:${h.cwd.slice(-PLACE_LIMIT).replace(/^[\uDC00-\uDFFF]/, '')}`,
+    session_id: h.session_id ?? `help:${h.machine}:${placeOf(h.cwd)}`,
     ...(h.agent === null ? {} : { agent: h.agent }),
   }
 }

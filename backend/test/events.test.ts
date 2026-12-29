@@ -254,4 +254,6 @@ test('項目がどれも上限まで長くても、FCM の上限（4096 バイ�
 test('長いディレクトリからの呼び出しも、場所ごとに分ける', () => {
   const of = (cwd: string) => helpNotification(parseHelp({ machine: 'm', cwd, message: '理由' })!, 1).session_id
   assert.notEqual(of(`/${'x'.repeat(500)}/a`), of(`/${'x'.repeat(500)}/b`))
+  // 末尾が同じ、別の worktree
+  assert.notEqual(of(`/a/${'x'.repeat(500)}`), of(`/b/${'x'.repeat(500)}`))
 })
