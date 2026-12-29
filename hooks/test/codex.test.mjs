@@ -8,7 +8,7 @@ import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { autoReviewed, codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
-import { addWaiting, aliveTrackedSessionIds, clearWaitingExcept, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
+import { addWaiting, aliveTrackedSessionIds, answered, clearWaitingExcept, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -72,6 +72,14 @@ test('許可のときと動いたあとで入力が同じとは限らないツ�
   // 通信の許可のコマンドは、動いているコマンドが分からないと、送り先になる
   const network = waitingFor({ tool_name: 'Bash', tool_input: { command: 'network-access https://example.test:443', description: 'network-access https://example.test:443' } })
   assert.equal(of('PostToolUse', [network], { tool_name: 'Bash', tool_input: { command: 'curl https://example.test' } }), 'resume')
+})
+
+test('名前だけで見る待ちより、入力が一致する待ちを先に外す', () => {
+  const network = waitingFor({ tool_name: 'Bash', tool_input: { command: 'curl x', description: 'network-access x' } })
+  const touch = waitingFor({ tool_name: 'Bash', tool_input: { command: 'touch a' } })
+  const post = (command) => answered([network, touch], { tool_name: 'Bash', tool_input: { command } })
+  assert.deepEqual(post('touch a'), [touch])
+  assert.deepEqual(post('curl x'), [network])
 })
 
 test('質問は、tool_use_id が同じツールが終わったときだけ再開とする', () => {
@@ -667,13 +675,21 @@ test('本体が止まるのと並んで答えが出ても、最後は待機に�
   const bin = join(tmp, 'bin')
   mkdirSync(bin)
   writeFileSync(join(bin, 'ps'), '#!/bin/sh\nsleep 1.5\n', { mode: 0o755 })
-  const stop = run([{ ...base, hook_event_name: 'Stop' }], { PATH: `${bin}:/usr/bin:/bin` })
-  await new Promise((resolve) => setTimeout(resolve, 500))
-  await run([ran])
-  await stop
+  const during = async (...inputs) => {
+    const stop = run([{ ...base, hook_event_name: 'Stop' }], { PATH: `${bin}:/usr/bin:/bin` })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    await run(inputs)
+    await stop
+  }
+  await during(ran)
   assert.deepEqual(received.map((b) => b.event), ['wait', 'resume', 'stop'])
   // バックエンドは、起きた時刻の順に反映する
   assert.ok(received[2].at > received[1].at)
+  // 答えのあとに次の許可を求めていたら、その確認待ちを、本体の停止で消さない
+  received.length = 0
+  await run([{ ...base, hook_event_name: 'UserPromptSubmit' }, ask])
+  await during(ran, ask)
+  assert.deepEqual(received.map((b) => b.event), ['prompt', 'wait', 'resume', 'wait'])
 })
 
 test('1 つの答えで、同じツールの待ちを 2 件外さない', () => {

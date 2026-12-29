@@ -82,11 +82,13 @@ function answers(input, w) {
 
 /**
  * 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。無ければ空。
- * 1 つのツールで答えが出るのは 1 件だけ。ほかに、答えは出たのに再開を送れなかったもの（`resend`）を、すべて返す
+ * 1 つのツールで答えが出るのは 1 件だけで、ID や入力まで一致するものを、名前だけで見るものより先に選ぶ。ほかに、答えは出たのに再開を送れなかったもの（`resend`）を、すべて返す
  */
 export function answered(waiting, input) {
   const all = waiting ?? []
-  return [...all.filter((w) => !w.resend && answers(input, w)).slice(0, 1), ...all.filter((w) => w.resend)]
+  const hits = all.filter((w) => !w.resend && answers(input, w))
+  const hit = hits.find((w) => w.id || w.input) ?? hits[0]
+  return [...(hit ? [hit] : []), ...all.filter((w) => w.resend)]
 }
 
 /** ほかのフックと競合したときに、やり直す回数の上限（消せない、書き直せないファイルがあっても終わるように） */

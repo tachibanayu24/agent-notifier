@@ -149,7 +149,9 @@ async function main() {
       sent = 'wait'
       message = asked.message
     } else if (waiting?.some((w) => told(w) && keeps(w))) {
-      // 続いているはずの待ちに、並んで動くフックで答えが出た。そのフックが本体の停止を知らずに送った再開より、後に起きたことにする
+      // 続いているはずの待ちに、並んで動くフックで答えが出た。もう次の待ちがあれば、確認待ちのままにする
+      if (readWaiting(marker)?.some(told)) return
+      // 無ければ、そのフックが本体の停止を知らずに送った再開より、後に起きたことにする
       sentAt = Date.now()
     }
   } else {
