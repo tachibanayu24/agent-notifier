@@ -112,7 +112,7 @@ async function main() {
   if (event === 'wait') {
     // 目印は書いてある
   } else if (event === 'resume') {
-    const taken = takeWaiting(marker, waiting, input, agent.answeredBy ?? answered).filter(told)
+    const taken = takeWaiting(marker, waiting, input, agent.answeredBy ?? answered).filter(told).sort((a, b) => (a.file < b.file ? -1 : 1))
     if (taken.length === 0) return
     // 外してから読み直す（同時に答えが出たときに、どちらのフックも送らずに終わらないように）
     const remaining = readWaiting(marker)?.findLast(told)
@@ -126,9 +126,10 @@ async function main() {
       message = remaining.message
     } else {
       // 答えは出ているので、次に動いたのがどのツールでも送り直す
-      restore = { actor: null, tool: '', message: taken.at(-1).message }
-      // 本体の手番が終わったあとのサブエージェントの待ちだったら、待機に戻す
-      if (session.idle) sent = 'stop'
+      restore = { actor: null, tool: '', resend: true, message: taken.at(-1).message }
+      // 本体の手番が終わったあとのサブエージェントの待ちだったら、待機に戻す。待ちを外したあとに調べる
+      // （並んで動く本体の Stop は、待ちが残っていれば何も送らない）
+      if (session.idle?.()) sent = 'stop'
     }
   } else if (['prompt', 'stop', 'fail'].includes(event) && !stoppedByUser(input)) {
     // 本人の次の入力まで続く確認待ち（答えを待たずに終わる質問）と、サブエージェントの確認待ちがあるあいだは、

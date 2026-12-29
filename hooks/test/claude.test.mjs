@@ -802,6 +802,14 @@ test('同じ許可の通知がもう一度届いても、1 回の答えで再開
   assert.deepEqual(events(), ['wait', 'wait', 'resume'])
 })
 
+test('送れなかった再開の目印は、次のどのツールでも片付き、新しい許可の答えを横取りしない', () => {
+  const resend = { actor: null, tool: '', resend: true }
+  const next = waitingFor(request('touch b'))
+  assert.equal(eventFor(ran('echo ok', 'sub1'), [resend]), 'resume')
+  assert.deepEqual(claude.answeredBy([resend, next], ran('echo ok')), [resend])
+  assert.deepEqual(claude.answeredBy([resend, next], ran('touch b')), [next, resend])
+})
+
 test('ほかのサブエージェントの完了を受けて本体の手番が始まっても、確認待ちのままにする', async (t) => {
   const { run, events, marks } = await hooked(t)
   await run(request('touch a', 'sub1'))

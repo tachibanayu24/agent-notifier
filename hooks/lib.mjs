@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, join } from 'node:path'
 
@@ -80,8 +80,14 @@ function answers(input, w) {
   return Object.entries(w.input ?? {}).every(([key, hash]) => ran[key] === hash)
 }
 
-/** 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。1 つのツールで答えが出るのは 1 件だけ。無ければ空 */
-export const answered = (waiting, input) => (waiting ?? []).filter((w) => answers(input, w)).slice(0, 1)
+/**
+ * 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。無ければ空。
+ * 1 つのツールで答えが出るのは 1 件だけ。ほかに、答えは出たのに再開を送れなかったもの（`resend`）を、すべて返す
+ */
+export function answered(waiting, input) {
+  const all = waiting ?? []
+  return [...all.filter((w) => !w.resend && answers(input, w)).slice(0, 1), ...all.filter((w) => w.resend)]
+}
 
 /** まだ知らせていない待ちは、ファイルの名前で表す（知らせたことを、名前を変えるだけで、ほかのフックと競合せずに書けるように） */
 const QUIET = '.quiet.json'
@@ -135,6 +141,7 @@ export function readWaiting(dir) {
  * ほかの項目は、分かるものだけを書く。
  *   input        ツールの入力（fingerprint）
  *   id           ツールの実行の ID（tool_use_id）
+ *   resend       答えは出ているが、再開を送れなかった。次に動いたのがどのツールでも送り直す
  *   untilPrompt  ツールが終わっても手番が終わっても答えが出ておらず、本人の次の入力まで待ちが続く
  * `quiet` なら、まだ知らせていない待ちとして書く。`since` は、最初に書いた時刻（知らせると、ファイルの名前の時刻は変わる）。
  * エージェントの定義が足した項目も、そのまま残る
@@ -219,13 +226,13 @@ export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true 
 
 /**
  * 確認待ちを、`keeps` が true を返すものだけを残して片付ける。残したものを古い順に返す。
- * 一覧（`waiting`）を読んだあとに、ほかのフックが書いた待ちは消さない
+ * 一覧（`waiting`）を読んだあとに、ほかのフックが書いた待ちは消さず、答えが出て外された待ちは返さない
  */
 export function clearWaitingExcept(dir, waiting, keeps) {
   const kept = []
   for (const w of waiting ?? []) {
-    if (w.file !== null && keeps(w)) kept.push(w)
-    else claim(dir, w)
+    if (w.file === null || !keeps(w)) claim(dir, w)
+    else if (existsSync(join(dir, w.file))) kept.push(w)
   }
   removeIfEmpty(dir)
   return kept

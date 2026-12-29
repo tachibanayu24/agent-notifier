@@ -285,17 +285,17 @@ export function sessionUrl(env, input) {
 }
 
 /**
- * この出来事のあとで、本体の手番が止まっているか。セッションごとの空のファイルで書き残し、本体の出来事だけが書き換える
+ * 本体の手番が止まっているかを調べる関数を返す。セッションごとの空のファイルで書き残し、本体の出来事だけが書き換える
  * （並んで動くサブエージェントのフックは、読むだけにする）。
  * サブエージェントが終わっても、止まった本体の手番は始まらない
  */
-function isIdle(dir, sessionId, event) {
+function idleState(dir, sessionId, event) {
   const path = join(dir, sessionId)
   if (event === 'stop') {
     mkdirSync(dir, { recursive: true })
     writeFileSync(path, '')
   } else if (['start', 'prompt', 'end'].includes(event)) rmSync(path, { force: true })
-  return existsSync(path)
+  return () => existsSync(path)
 }
 
 /** 常駐の `codex app-server` のコマンドラインか */
@@ -327,9 +327,10 @@ export const codex = {
     // 環境変数は、最初に常駐のプロセスを起動した端末のもの。プロセスも、セッションが終わっても生き続ける
     const process = findAncestor([codex.command])
     const daemon = process !== null && isDaemon(processArgs(process.pid))
+    const idle = idleState(idleDir(home), input.session_id, event)
     if (event === 'end') forget(dir, input.session_id)
     else remember(dir, input.session_id, daemon ? null : process)
-    return { name: null, detached: daemon, idle: isIdle(idleDir(home), input.session_id, event) }
+    return { name: null, detached: daemon, idle }
   },
   aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),
 }

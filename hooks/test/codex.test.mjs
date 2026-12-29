@@ -8,7 +8,7 @@ import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { autoReviewed, codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
-import { aliveTrackedSessionIds, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
+import { addWaiting, aliveTrackedSessionIds, clearWaitingExcept, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -647,10 +647,24 @@ test('本体が止まったあとに届いたサブエージェントの確認�
 test('サブエージェントのフックは、本体の手番が止まっているかどうかを書き換えない', () => {
   const where = { home: tmp, env: {} }
   const main = { session_id: 's1', transcript_path: transcript(meta()) }
-  const idle = (event) => codex.open(event === 'wait' || event === 'resume' ? { ...main, agent_id: 'a' } : main, event, where).idle
+  const idle = (event) => codex.open(event === 'wait' || event === 'resume' ? { ...main, agent_id: 'a' } : main, event, where).idle()
   assert.deepEqual(['prompt', 'wait', 'stop', 'wait', 'resume', 'prompt', 'resume'].map(idle), [false, false, true, true, true, false, false])
+  // 答えのフックが調べたあとに本体が止まったことも、読み直せば分かる
+  const session = codex.open({ ...main, agent_id: 'a' }, 'resume', where)
+  codex.open(main, 'stop', where)
+  assert.equal(session.idle(), true)
+  codex.open(main, 'end', where)
   const files = readdirSync(join(tmp, '.cache/agent-notifier/codex-idle'))
   assert.deepEqual(files, [])
+})
+
+test('一覧を読んだあとに答えが出た待ちは、残したものとして扱わない', () => {
+  // 本体の Stop と、サブエージェントの答えが並んで動いたときに、どちらも送らずに終わらないように
+  const dir = join(tmp, 'waiting/s1')
+  addWaiting(dir, { actor: 'a', tool: 'Bash' })
+  const seen = readWaiting(dir)
+  takeWaiting(dir, seen, { tool_name: 'Bash', agent_id: 'a' })
+  assert.deepEqual(clearWaitingExcept(dir, seen, () => true), [])
 })
 
 test('許可を断られて終わったサブエージェントの確認待ちは、本体が止まったら片付ける', async (t) => {
