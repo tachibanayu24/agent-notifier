@@ -66,6 +66,17 @@ export function waitingFor(input) {
   }
 }
 
+/**
+ * 完了すると、本人の入力が無くても本体の手番が再開される、バックグラウンドの作業の種類（Stop の入力の `background_tasks` の `type`）。
+ * `shell` と `monitor` は、`tail -f` のように終わらないものがあるので入れない。
+ * 実物で確かめていない種類（`teammate`、`cloud session`、`MCP task`）も入れない（終わりの通知が出ないより、早く出るほうがよい）
+ */
+const RESUMES_TURN = ['subagent', 'workflow']
+
+/** 手番が終わったのではなく、バックグラウンドの作業の完了を待って止まっただけか */
+const awaitsBackground = ({ background_tasks: tasks }) =>
+  Array.isArray(tasks) && tasks.some((task) => task?.status === 'running' && RESUMES_TURN.includes(task.type))
+
 /** フックの入力が表す出来事の名前。送らないものは null。`waiting` は lib.mjs の commonEventFor と同じ。 */
 export function eventFor(input, waiting) {
   switch (input?.hook_event_name) {
@@ -77,6 +88,9 @@ export function eventFor(input, waiting) {
     case 'StopFailure':
       // API のエラーで手番が終わった。Stop は届かない
       return 'fail'
+    case 'Stop':
+      // まだ作業中なので何も送らない（一覧は実行中のまま残る）。完了を受けて再開した手番の Stop で、終わりを送る
+      return awaitsBackground(input) ? null : commonEventFor(input, waiting)
     default:
       return commonEventFor(input, waiting)
   }
