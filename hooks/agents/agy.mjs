@@ -12,6 +12,8 @@ import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, processA
 
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'ask_question'
+// 指示の文を渡す、起動のオプション
+const PROMPT_OPTION = /\s(-p|--print|--prompt|-i|--prompt-interactive)(\s|=|$)/
 
 /** 手番が、終わらないまま打ち切られた理由（エラー、モデルの呼び出しやトークンの上限） */
 const FAILED = new Set(['ERROR', 'MAX_INVOCATIONS', 'MAX_FORCED_INVOCATIONS', 'MAX_TOKEN_BUDGET_EXCEEDED'])
@@ -105,12 +107,15 @@ export function turnSeconds(input, now) {
  * 対話の起動（`-i`）も含めて、最初に出てくるオプションで決める
  */
 export function isHeadless(args) {
-  const first = /\s(-p|--print|--prompt|-i|--prompt-interactive)(\s|=|$)/.exec(args)
+  const first = PROMPT_OPTION.exec(args)
   return first !== null && first[1] !== '-i' && first[1] !== '--prompt-interactive'
 }
 
-/** 共有サーバー（`agy server start` が起動する `agy server run`）のコマンドラインか */
-export const isServer = (args) => /\sserver\s+run(\s|$)/.test(args)
+/**
+ * 共有サーバー（`agy server start` が起動する `agy server run`）のコマンドラインか。
+ * 指示の文が `server run` で終わる起動を拾わないように、指示を渡すオプションがあれば違うとする
+ */
+export const isServer = (args) => /\sserver\s+run\s*$/.test(args) && !PROMPT_OPTION.test(args)
 
 /**
  * フックの返事。何も変えない。返さないと、Antigravity はフックの失敗として記録する。

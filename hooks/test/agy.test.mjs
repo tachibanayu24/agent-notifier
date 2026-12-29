@@ -108,7 +108,11 @@ test('共有サーバーのプロセスを、コマンドラインで見分け�
   assert.ok(isServer('agy server run'))
   assert.ok(!isServer('/Users/me/.local/bin/agy'))
   assert.ok(!isServer('agy --server'))
-  assert.ok(!isServer('agy -i "server run を説明して"x'))
+  // `ps` の出力には引用符が残らない。指示の文の中の `server run` を拾わない
+  assert.ok(!isServer('agy -i agy server run を説明して'))
+  assert.ok(!isServer('agy -i explain agy server run'))
+  assert.ok(!isServer('agy --prompt-interactive=explain server run'))
+  assert.ok(!isServer('agy server run --help を説明して'))
   assert.ok(!isServer(''))
 })
 
