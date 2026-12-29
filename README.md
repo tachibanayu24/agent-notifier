@@ -41,7 +41,7 @@ flowchart LR
 | `wait` | Notification（`permission_prompt`、`elicitation_dialog`、`elicitation_url_dialog`） | PermissionRequest、PreToolUse（質問のツール `request_user_input`） | PreToolUse（質問のツール `ask_question`） | 確認待ち | `✋ [WAIT] ワークスペース名` |
 | `resume` | PostToolUse、PostToolUseFailure（確認待ちのあとの 1 回だけ） | PostToolUse（同じ） | PostToolUse（同じ） | 実行中 | なし |
 | `stop` | Stop、Interrupt（本人が止めたときは通知しない） | 同じ | Stop | 待機 | `[DONE] ワークスペース名`（下の条件を満たす手番だけ） |
-| `fail` | StopFailure（API のエラーで手番が終わった） | なし | Stop（`terminationReason` が `ERROR`） | 待機 | `⚠️ [FAIL] ワークスペース名` |
+| `fail` | StopFailure（API のエラーで手番が終わった） | なし | Stop（`terminationReason` が `ERROR` か、上限に達した打ち切り） | 待機 | `⚠️ [FAIL] ワークスペース名` |
 | `end` | SessionEnd | 同じ | なし（プロセスが終わると行が消える） | 行を消す | なし |
 
 - `[DONE]` を出すのは、60 秒以上かかった手番だけ。長さの数え方はエージェントで違う

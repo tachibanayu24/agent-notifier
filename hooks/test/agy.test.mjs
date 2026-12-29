@@ -69,6 +69,10 @@ test('フックの種類ごとに、送る出来事が決まる', () => {
   assert.equal(of('PreToolUse', { toolCall: { name: 'run_command', args: {} } }), null)
   assert.equal(of('Stop', { terminationReason: 'NO_TOOL_CALL' }), 'stop')
   assert.equal(of('Stop', { terminationReason: 'ERROR', error: 'quota exceeded' }), 'fail')
+  // 上限に達して打ち切られた手番を、完了として知らせない
+  for (const reason of ['MAX_INVOCATIONS', 'MAX_FORCED_INVOCATIONS', 'MAX_TOKEN_BUDGET_EXCEEDED']) assert.equal(of('Stop', { terminationReason: reason }), 'fail')
+  assert.equal(of('Stop', { terminationReason: 'USER_CANCELED' }), 'stop')
+  assert.equal(messageFor(normalize(raw('Stop', { terminationReason: 'MAX_INVOCATIONS', error: '' })), 'fail'), 'MAX_INVOCATIONS')
 })
 
 test('質問に答えが出たら、再開とする', () => {
@@ -168,6 +172,14 @@ test('送らない入力でも、設定の無いマシンでも、読めない�
   writeFileSync(join(tmp, '.config/agent-notifier/env'), '')
   assert.deepEqual(await hook(raw('SessionStart')), { code: 0, out: '{}' })
   assert.equal(received.length, 0)
+})
+
+test('人が向き合っていないセッションと、設定の無いマシンには、確認待ちの目印を残さない', async (t) => {
+  const { received, hook } = await setup(t)
+  writeFileSync(join(tmp, '.config/agent-notifier/env'), '')
+  await hook(raw('PreToolUse', question))
+  assert.equal(received.length, 0)
+  assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/waiting/c1')))
 })
 
 test('ほかのエージェントのフックは、標準出力に何も出さない', async (t) => {

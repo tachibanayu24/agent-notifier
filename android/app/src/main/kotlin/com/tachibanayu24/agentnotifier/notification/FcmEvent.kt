@@ -96,11 +96,11 @@ fun isSummary(tag: String?): Boolean = tag == SUMMARY_TAG || tag?.startsWith("$S
 
 /**
  * 中身が無くなった束の見出し。見出しだけが残らないように消す。
- * `active` は、いま出ている通知の（束、識別子）
+ * `active` は、いま出ている通知の（束、識別子）。`shown` は、いま通知を出したばかりの束で、消さない
  */
-fun emptySummaries(active: List<Pair<String?, NotificationKey>>): List<NotificationKey> =
+fun emptySummaries(active: List<Pair<String?, NotificationKey>>, shown: Set<String> = emptySet()): List<NotificationKey> =
     active.groupBy({ it.first }, { it.second })
-        .filter { (group, keys) -> group != null && keys.all { isSummary(it.tag) } }
+        .filter { (group, keys) -> group != null && group !in shown && keys.all { isSummary(it.tag) } }
         .flatMap { it.value }
 
 /** 通知の識別子。tag にセッション、id に種類を入れ、同じセッションの同じ種類を上書きする */

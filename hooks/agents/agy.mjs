@@ -13,6 +13,9 @@ import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, processA
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'ask_question'
 
+/** 手番が、終わらないまま打ち切られた理由（エラー、モデルの呼び出しやトークンの上限） */
+const FAILED = new Set(['ERROR', 'MAX_INVOCATIONS', 'MAX_FORCED_INVOCATIONS', 'MAX_TOKEN_BUDGET_EXCEEDED'])
+
 /**
  * 入力の項目の名前を、ほかのエージェントとそろえる。
  * サブエージェントの会話は、親の会話（rootConversationId）のセッションの中の出来事として扱う
@@ -41,7 +44,7 @@ export function eventFor(input, waiting) {
     case 'PreToolUse':
       return input.tool_name === QUESTION_TOOL ? 'wait' : null
     case 'Stop':
-      return input.terminationReason === 'ERROR' ? 'fail' : 'stop'
+      return FAILED.has(input.terminationReason) ? 'fail' : 'stop'
     default:
       return commonEventFor(input, waiting)
   }
@@ -81,7 +84,8 @@ export function messageFor(input, event) {
     const question = input?.tool_input?.questions?.[0]?.question
     return typeof question === 'string' && question.trim() ? question : null
   }
-  if (event === 'fail') return (typeof input?.error === 'string' && input.error.trim()) || null
+  // エラーの文面が無い打ち切り（上限に達した）では、打ち切られた理由を出す
+  if (event === 'fail') return [input?.error, input?.terminationReason].find((v) => typeof v === 'string' && v.trim()) ?? null
   return event === 'stop' ? lastMessage(input?.transcript_path) : null
 }
 
