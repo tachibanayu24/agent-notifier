@@ -50,6 +50,7 @@
 | `✋ [WAIT] workspace` | The session waits for a permission or an answer | Heads-up, two vibrations |
 | `⚠️ [FAIL] workspace` | The turn ended in an error | Heads-up, two vibrations |
 | `🆘 [HELP] workspace` | The agent ran `agent-notify help "…"` | Heads-up, three long vibrations |
+| `📣 [NOTE] workspace` | The agent ran `agent-notify note "…"` | Heads-up, two vibrations |
 | `[90%] account window`, `[100%] …` | A usage window reached the threshold | Heads-up, two vibrations |
 | `[DOWN] machine`, `[UP] machine` | Heartbeats stopped for 15 minutes, or came back | Heads-up for `[DOWN]`, in the list for `[UP]` |
 
@@ -84,13 +85,16 @@ Usage limits and heartbeats are optional and are sent by something of your own: 
 
 ```sh
 agent-notify help "I need permission to write to the production database"
+agent-notify note "The upload you asked for has finished"
 ```
 
-The agent runs this itself when it can't go on, or when something can't wait. It works from sessions the hooks ignore (`claude -p`, `codex exec`) and from plain scripts, exits with 1 when nothing could be sent, and the notification stays until you've seen it. When to call is up to your instructions to the agent (`AGENTS.md`, `CLAUDE.md`), for example:
+The agent runs these itself: `help` when it needs you to do something, `note` when it only wants you to know something now and goes on working. Both work from sessions the hooks ignore (`claude -p`, `codex exec`) and from plain scripts, exit with 1 when nothing could be sent, and the notification stays until you've seen it. Each `note` is its own notification, while a new `help` replaces the session's previous one. When to send is up to your instructions to the agent (`AGENTS.md`, `CLAUDE.md`), for example:
 
 ```md
-When you are blocked on something only I can decide and I am not at the keyboard,
-run `agent-notify help "<what happened and what you need from me>"`.
+When I am not at the keyboard:
+- blocked on something only I can decide: run `agent-notify help "<what happened and what you need from me>"`.
+- something is worth interrupting me for, but needs nothing from me: run `agent-notify note "<what happened>"`.
+  What can wait for the end of the turn goes in your reply instead.
 ```
 
 ## How it works

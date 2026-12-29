@@ -37,6 +37,7 @@ npm run typecheck
 | POST | `/v1/devices/register` | The app registers its FCM token: `{device_id, fcm_token, name}` |
 | POST | `/v1/events` | The hooks send an event |
 | POST | `/v1/help` | The agent calls you: `{machine, cwd, message}`, and optionally `agent`, `workspace`, `session_id`, `url` |
+| POST | `/v1/note` | The agent tells you something that needs nothing from you. Same body as `/v1/help` |
 | GET | `/v1/sessions` | The app and the widget read the list of sessions |
 | POST | `/v1/usage` | The collecting machine sends the usage of each account |
 | GET | `/v1/usage` | The app, the widget and other machines read the usage |
@@ -123,12 +124,13 @@ A `sync` that only makes the widgets reload the list gets a `collapse_key` and a
 
 ### Kinds and keys
 
-The `kind` of a `notify` is `done` (finished), `wait` (needs you) or `help` (the agent called). The app makes each stand out differently. `session_id` is the unit notifications are collected by: one with the same value and the same `kind` replaces the previous one, and a `done` removes the `wait` with the same value. `help` is never removed this way.
+The `kind` of a `notify` is `done` (finished), `wait` (needs you, or the agent tells you something) or `help` (the agent called). The app makes each stand out differently. `session_id` is the unit notifications are collected by: one with the same value and the same `kind` replaces the previous one, and a `done` removes the `wait` with the same value. `help` is never removed this way, and neither is `[NOTE]`, whose `session_id` is never a session's ID.
 
 | Notification | `kind` | `session_id` |
 |---|---|---|
 | `✋ [WAIT]`, `⚠️ [FAIL]`, `[DONE]` | `wait`, `wait`, `done` | The session's ID |
 | `🆘 [HELP]` | `help` | The session's ID, or `help:<machine>:<directory>` when called from outside a session (a directory longer than 200 characters is cut and gets a hash) |
+| `📣 [NOTE]` | `wait` | `note:<random ID>`, different for each one, so that a note replaces nothing |
 | `[DOWN]`, `[UP]` | `wait`, `done` | `machine:<machine>` |
 | `[90%]`, `[100%]` | `wait` | `usage:<account>:<label>`, with `:<scope>` when the window has one |
 
@@ -141,4 +143,4 @@ When FCM answers 429 or 5xx, or can't be reached, the message is sent again to t
 - When the next event for that session is applied, its message replaces the one that was left. If that event has no notification, a `sync` that removes the earlier one takes its place.
 - A `sync` that only reloads the widgets is retried once and not kept.
 - `[UP]` that reached no device is kept in `heartbeats.unsent` and sent again with the next heartbeat. `[DOWN]` is sent again on the next sweep.
-- `/v1/help` isn't retried. The response has `pushed: 0`, and the caller decides what to do.
+- `/v1/help` and `/v1/note` aren't retried. The response has `pushed: 0`, and the caller decides what to do.

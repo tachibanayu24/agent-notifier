@@ -580,10 +580,10 @@ const machineName = (config) => config.AGENT_NOTIFIER_MACHINE || hostname().spli
 export const MESSAGE_LIMIT = 1000
 
 /**
- * 本人を呼ぶときにバックエンドへ送る内容。
+ * 本人を呼ぶとき、本人に知らせるときにバックエンドへ送る内容。
  * `agent` は呼んだエージェント（agents/index.mjs の callingAgent）。エージェントの外から呼んだときは null。
  */
-export function buildHelp(message, { agent, env, config, cwd, workspace }) {
+export function buildCall(message, { agent, env, config, cwd, workspace }) {
   return {
     machine: machineName(config),
     agent: agent?.id ?? null,

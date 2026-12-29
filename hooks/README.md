@@ -3,7 +3,7 @@
 Two scripts for the agents (Claude Code, Codex, Antigravity). They need only Node.js and have no dependencies.
 
 - `agent-notifier-hook.mjs` is called from the agent's hooks. It sends what happened in the session to the backend's `POST /v1/events`.
-- `agent-notify.mjs` is run by the agent itself to call you. It sends to `POST /v1/help`.
+- `agent-notify.mjs` is run by the agent itself to call you or to tell you something. It sends to `POST /v1/help` or `POST /v1/note`.
 
 ## Install
 
@@ -86,8 +86,10 @@ On a machine without the configuration file, nothing is sent. The hook script ex
 
 ```sh
 agent-notify help "I need permission to write to the production database"
+agent-notify note "The upload you asked for has finished"
 ```
 
+- `help` is for when the agent needs you to do something, `note` for when it only wants you to know something now. They send the same content to different paths.
 - It sends the machine's name, the calling agent, the current directory, the cmux workspace, the session ID (from `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`) and the URL that opens the session.
 - When one agent started another, the environment has both agents' variables. The script then walks up the parent processes and sends as the nearer agent's session.
 - On success it prints how many devices FCM accepted the notification for; it doesn't check that the notification appeared. On failure (no configuration, the backend can't be reached, no device accepted it) it prints the reason to standard error and exits with 1. Unlike the hooks, the caller needs to know.

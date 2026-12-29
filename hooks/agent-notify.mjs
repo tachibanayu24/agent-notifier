@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// LLM が、本人を呼ぶために自分から実行するコマンド。スマホに [HELP] の通知が出る。
-//   agent-notify help <呼ぶ理由>
+// LLM が、本人を呼ぶか、本人に知らせるために、自分から実行するコマンド。
+//   agent-notify help <呼ぶ理由>      本人の操作が要るとき。スマホに [HELP] の通知が出る
+//   agent-notify note <知らせる内容>  本人の操作は要らないが、今知らせたいとき。スマホに [NOTE] の通知が出る
 //
 // 設定はフックと同じ ~/.config/agent-notifier/env。フックと違い、届かなかったことを呼んだ側が
 // 知る必要があるので、失敗は標準エラーに出して終了コード 1 で終わる。
@@ -9,9 +10,11 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { callingAgent } from './agents/index.mjs'
-import { backendUrl, buildHelp, loadConfig, workspaceTitle } from './lib.mjs'
+import { backendUrl, buildCall, loadConfig, workspaceTitle } from './lib.mjs'
 
-const USAGE = '使い方: agent-notify help <呼ぶ理由>'
+/** 命令の名前が、そのままバックエンドのパス（`/v1/<命令>`）になる */
+const COMMANDS = ['help', 'note']
+const USAGE = '使い方: agent-notify help <呼ぶ理由> | agent-notify note <知らせる内容>'
 
 function fail(message) {
   console.error(`agent-notify: ${message}`)
@@ -21,7 +24,7 @@ function fail(message) {
 async function main() {
   const [command, ...rest] = process.argv.slice(2)
   const message = rest.join(' ').trim()
-  if (command !== 'help' || !message) fail(USAGE)
+  if (!COMMANDS.includes(command) || !message) fail(USAGE)
 
   const home = process.env.HOME || homedir()
   const config = loadConfig(process.env.AGENT_NOTIFIER_ENV || join(home, '.config/agent-notifier/env'))
@@ -30,10 +33,10 @@ async function main() {
     fail('送り先の設定（~/.config/agent-notifier/env）が無いか、送り先が https ではありません。通知は送っていません')
   }
 
-  const body = buildHelp(message, { agent: callingAgent(process.env), env: process.env, config, cwd: process.cwd(), workspace: workspaceTitle(process.env) })
+  const body = buildCall(message, { agent: callingAgent(process.env), env: process.env, config, cwd: process.cwd(), workspace: workspaceTitle(process.env) })
   let res
   try {
-    res = await fetch(`${url}/v1/help`, {
+    res = await fetch(`${url}/v1/${command}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.AGENT_NOTIFIER_SHARED_SECRET}` },
       body: JSON.stringify(body),

@@ -52,7 +52,7 @@ function eventId(value: unknown): string | null {
 
 /**
  * セッションの ID。フックと同じく、英数字、`_`、`-` だけを通す。
- * 端末は、通知のまとまりを `machine:`、`usage:`、`help:` で始まる値でも表すので、`:` の入った ID は、ほかの通知と取り違える
+ * 端末は、通知のまとまりを `machine:`、`usage:`、`help:`、`note:` で始まる値でも表すので、`:` の入った ID は、ほかの通知と取り違える
  */
 const sessionId = (value: unknown): string | null => {
   const id = text(value, LIMITS.session_id)
@@ -146,7 +146,7 @@ interface Place {
 }
 
 /** 題に付ける目印。対応が要るものには絵文字を付けて、数の多い DONE の中で見分けられるようにする */
-const LABELS = { done: '[DONE]', wait: '✋ [WAIT]', fail: '⚠️ [FAIL]', help: '🆘 [HELP]' }
+const LABELS = { done: '[DONE]', wait: '✋ [WAIT]', fail: '⚠️ [FAIL]', help: '🆘 [HELP]', note: '📣 [NOTE]' }
 
 function titleFor(label: keyof typeof LABELS, place: Place, machineCount: number): string {
   const name = place.workspace ?? place.cwd.split('/').filter(Boolean).pop() ?? place.machine
@@ -175,8 +175,15 @@ export function notificationFor(e: HookEvent, machineCount: number): Notificatio
   }
 }
 
-/** LLM が、本人を呼ぶために自分から送るもの。セッションの状態は変えない */
-export interface HelpRequest {
+/**
+ * LLM が自分から送る通知の種類。`help` は本人を呼ぶ（本人の操作が要る）、`note` は知らせる（本人の操作は要らない）。
+ * どちらも `POST /v1/<種類>` で受け取る
+ */
+export const CALLS = ['help', 'note'] as const
+export type CallName = (typeof CALLS)[number]
+
+/** LLM が、本人を呼ぶか、本人に知らせるために、自分から送るもの。セッションの状態は変えない */
+export interface CallRequest {
   machine: string
   /** 呼んだエージェント。エージェントの外から呼んだときは null */
   agent: string | null
@@ -185,11 +192,11 @@ export interface HelpRequest {
   /** 呼んだセッションの ID。セッションの外から呼んだときは null */
   session_id: string | null
   url: string | null
-  /** 呼んだ理由 */
+  /** 呼んだ理由、または知らせる内容 */
   message: string
 }
 
-export function parseHelp(body: unknown): HelpRequest | null {
+export function parseCall(body: unknown): CallRequest | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
   const machine = text(b.machine, LIMITS.machine)
@@ -218,14 +225,19 @@ function placeOf(cwd: string): string {
   return `${clip(cwd, PLACE_LIMIT)}#${(hash >>> 0).toString(16)}`
 }
 
-export function helpNotification(h: HelpRequest, machineCount: number): Notification {
+/**
+ * 呼び出しは、セッションごとに 1 つにまとめ、新しいもので上書きする。
+ * 知らせは、1 つずつ別の内容なので、`id`（知らせごとに違う値）でまとまりを分け、互いにも、同じセッションのほかの通知にも上書きさせない。
+ * 知らせの `kind` は `wait` にして、呼び出しより控えめに出す。まとまりがセッションの ID ではないので、端末は、手番が終わっても消さない
+ */
+export function callNotification(call: CallName, c: CallRequest, machineCount: number, id: string): Notification {
   return {
-    kind: 'help',
-    title: titleFor('help', h, machineCount),
-    body: cut(h.message),
-    url: h.url ?? '',
-    session_id: h.session_id ?? `help:${h.machine}:${placeOf(h.cwd)}`,
-    ...(h.agent === null ? {} : { agent: h.agent }),
+    kind: call === 'help' ? 'help' : 'wait',
+    title: titleFor(call, c, machineCount),
+    body: cut(c.message),
+    url: c.url ?? '',
+    session_id: call === 'help' ? (c.session_id ?? `help:${c.machine}:${placeOf(c.cwd)}`) : `note:${id}`,
+    ...(c.agent === null ? {} : { agent: c.agent }),
   }
 }
 
