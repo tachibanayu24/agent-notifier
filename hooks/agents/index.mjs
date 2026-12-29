@@ -13,7 +13,8 @@
 //                              （本体なら空文字、分からなければ null）と、ツールの名前（分からなければ空文字）
 //   messageFor(input, event)   通知の本文。確認待ちの理由、最後の発言、エラーの文面
 //   turnSeconds(input, now)    手番にかかった秒数。分からなければ null。本人が止めた手番は 0
-//   url(env)                   スマホでこのセッションを開く URL（https）。無ければ null
+//   url(env, input)            スマホでこのセッションを開く URL（https）。無ければ null。
+//                              `input` は、エージェントの外で動くコマンド（agent-notify）から呼ばれたときは null
 //   hurried(input)             エージェントがすぐ打ち切るフックか。true なら、cmux に聞かずに短い期限で送る
 //   open(input, event, where)  送ってよいセッションなら `{name}`（セッションの名前。無ければ null）、
 //                              人が向き合っていないセッションなら false。

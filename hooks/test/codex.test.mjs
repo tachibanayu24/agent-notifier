@@ -215,8 +215,8 @@ test('始まりから終わりまでを送り、動いているあいだだけ�
   assert.equal(received[2].message, 'Bash')
   assert.ok(received.every((b, i) => i === 0 || b.at >= received[i - 1].at))
   assert.equal(received[4].message, '終わりました')
-  // 起動した側の Claude Code のセッションを開かせない
-  assert.ok(received.every((b) => b.url === null))
+  // ChatGPT アプリでこのセッションを開く。起動した側の Claude Code のセッションを開かせない
+  assert.ok(received.every((b) => b.url === 'https://chatgpt.com/codex/remote/thread/s1'))
   assert.ok(received.every((b) => b.agent === 'codex'))
   assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/sessions/codex/s1.json')))
 })
@@ -236,6 +236,22 @@ test('本体とサブエージェントが同時に待っているときは、�
   await run([{ ...bash, hook_event_name: 'PostToolUse', agent_id: 'a' }])
   assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'wait', 'resume'])
   assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')))
+})
+
+test('会話記録を残さない、Codex が自分で使うセッションは送らない', async (t) => {
+  const { received, run } = await setup(t)
+  await run([
+    { session_id: 's1', cwd: '/', transcript_path: null, hook_event_name: 'SessionStart', source: 'startup' },
+    { session_id: 's1', cwd: '/', transcript_path: null, hook_event_name: 'Stop', last_assistant_message: '{"suggestions":[]}' },
+  ])
+  assert.equal(received.length, 0)
+  assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/sessions/codex/s1.json')))
+})
+
+test('セッションの ID が分からなければ、開く先を付けない', () => {
+  assert.equal(codex.url({}, null), null)
+  assert.equal(codex.url({ CODEX_SESSION_ID: 'a b' }, null), null)
+  assert.equal(codex.url({}, { session_id: 's1' }), 'https://chatgpt.com/codex/remote/thread/s1')
 })
 
 test('同時に届いた確認待ちを、互いに上書きしない', async (t) => {

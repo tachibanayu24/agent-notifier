@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
+const SESSION_ENV = 'CODEX_SESSION_ID'
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'request_user_input'
 /**
@@ -99,6 +100,16 @@ export function isHeadless(transcriptPath) {
   }
 }
 
+/**
+ * スマホの ChatGPT アプリで、このセッションを開く URL。セッションの ID が分からなければ null。
+ * 開けるのは、ChatGPT アプリにつないであるマシン（デスクトップアプリの Connections）のセッション。
+ * つないでいないマシンのセッションでは、アプリの Codex の画面が開く
+ */
+export function sessionUrl(env, input) {
+  const id = input?.session_id ?? env?.[SESSION_ENV]
+  return typeof id === 'string' && /^[\w-]+$/.test(id) ? `https://chatgpt.com/codex/remote/thread/${id}` : null
+}
+
 /** 常駐の `codex app-server` のコマンドラインか */
 export const isDaemon = (args) => /(^|\s)app-server(\s|$)/.test(args)
 
@@ -106,17 +117,17 @@ export const isDaemon = (args) => /(^|\s)app-server(\s|$)/.test(args)
 export const codex = {
   id: 'codex',
   command: 'codex',
-  sessionEnv: 'CODEX_SESSION_ID',
+  sessionEnv: SESSION_ENV,
   eventFor,
   waitingFor,
   messageFor,
   turnSeconds,
-  // スマホから開ける先が無い
-  url: () => null,
+  url: sessionUrl,
   // Codex は、この 2 つのフックを長くても 3 秒で打ち切る
   hurried: (input) => input.hook_event_name === 'Interrupt' || input.hook_event_name === 'SessionEnd',
   open(input, event, { home }) {
-    if (isHeadless(input.transcript_path)) return false
+    // 会話記録を残さないセッションは、Codex が自分で使うもの（入力の候補を作る、など）。人が向き合っていない
+    if (!input.transcript_path || isHeadless(input.transcript_path)) return false
     const dir = sessionsDir(home)
     // 引数なしで起動した codex は、常駐の `codex app-server` にセッションを任せる。フックはその子として動くので、
     // 環境変数は、最初に常駐のプロセスを起動した端末のもの。プロセスも、セッションが終わっても生き続ける
