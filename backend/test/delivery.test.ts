@@ -117,6 +117,11 @@ test('古い再開が遅れて届いても、終わった手番を実行中に�
   const got = await backend.post('/v1/events', event('resume', 300))
   assert.deepEqual([got.body.applied, got.body.state], [true, 'idle'])
   assert.equal(backend.sent.length, 0)
+  // ほかのセッションが一覧から消えたことを一緒に知らせても、このセッションの状態は伝えない（伝えると、端末が失敗の通知を消す）
+  await backend.post('/v1/events', event('prompt', 1, { session_id: 'gone' }))
+  backend.sent.length = 0
+  await backend.post('/v1/events', event('resume', 310, { alive: { claude: ['s1'] } }))
+  assert.deepEqual(sent(backend), [['unchanged', 's1']])
   // それより前に起きた確認待ちは、あとから届いても反映しない
   assert.equal((await backend.post('/v1/events', event('wait', 250))).body.applied, false)
 })

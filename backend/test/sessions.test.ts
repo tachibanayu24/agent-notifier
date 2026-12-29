@@ -124,6 +124,12 @@ test('同じミリ秒に別の出来事が挟まっても、送り直しを反�
   assert.deepEqual(states(db), { s: 'working' })
 })
 
+test('同じミリ秒の出来事の ID を、一部が同じ別の ID と取り違えない', async () => {
+  const db = database()
+  for (const id of ['a,b', 'a', '"a"', 'b']) assert.equal((await applyEvent(db, withId(id, event('s', 'wait', 100)), 100)).applied, true, id)
+  for (const id of ['a,b', 'a', '"a"', 'b']) assert.equal((await applyEvent(db, withId(id, event('s', 'wait', 100)), 100)).applied, false, id)
+})
+
 test('時刻の無い出来事も、ID があれば送り直しを見分ける', async () => {
   const db = database()
   const wait = withId('e1', event('a', 'wait', 0, { at: null }))

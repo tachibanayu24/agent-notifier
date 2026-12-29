@@ -57,8 +57,10 @@ export interface Applied {
   state: State | null
   /** 出来事を反映したか。もっと新しい出来事が先に届いていたら false で、通知も出さない */
   applied: boolean
-  /** 一覧に出る内容が変わったか */
+  /** 一覧に出る内容が変わったか。ほかのセッションが消えただけのときも true */
   changed: boolean
+  /** この出来事のセッションの、一覧に出る内容が変わったか */
+  selfChanged: boolean
   /** この出来事の、失われてはいけない知らせ。無ければ null */
   own: Pending | null
   /** この出来事で一覧から消えた、ほかのセッションの、確認待ちの通知を消す知らせ */
@@ -100,10 +102,10 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
 
   /** この出来事を、もう反映したか。`id` と `at` は、値の番号 */
   const seen = (idParam: string, atParam: string) =>
-    `(sessions.event_id IS ${idParam} OR (sessions.event_at = ${atParam} AND instr(',' || COALESCE(sessions.event_ids, '') || ',', ',' || ${idParam} || ',') > 0))`
+    `(sessions.event_id IS ${idParam} OR (sessions.event_at = ${atParam} AND EXISTS (SELECT 1 FROM json_each(COALESCE(sessions.event_ids, '[]')) WHERE value = ${idParam})))`
   /** 同じ時刻に反映した出来事の ID に、この出来事を足す */
   const addId = (idParam: string, atParam: string) =>
-    `CASE WHEN sessions.event_at = ${atParam} THEN COALESCE(sessions.event_ids, sessions.event_id, '') || ',' || ${idParam} ELSE ${idParam} END`
+    `CASE WHEN sessions.event_at = ${atParam} THEN json_insert(COALESCE(sessions.event_ids, json_array(sessions.event_id)), '$[#]', ${idParam}) ELSE json_array(${idParam}) END`
   /** 行の無いセッションに、この時刻までの出来事が届いたことを残す */
   const absent = (select: string, ...values: unknown[]) =>
     db
@@ -154,7 +156,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
         .prepare(
           // ワークスペースの名前は、急いで送る出来事（本人が止めたとき）には付いてこない。そのときは前の名前を残す
           `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at, event_id, event_ids, event, unsent)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?11, ?12, ?13
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, json_array(?11), ?12, ?13
            WHERE NOT EXISTS (SELECT 1 FROM absent_sessions WHERE session_id = ?1 AND event_at >= ?10)
            ON CONFLICT(session_id) DO UPDATE SET
              machine = excluded.machine, agent = excluded.agent,
@@ -234,21 +236,20 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
     ...removals.flatMap((i) => rowsOf<{ session_id: string }>(results[i]).map((row) => row.session_id)),
   ]
   const shown = (row: Shown) => JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine])
-  const changed =
-    ended.length > 0 ||
-    own !== null ||
-    (applied &&
-      after !== null &&
-      (current === null ||
-        shown(current) !==
-          shown({
-            ...event,
-            state: after,
-            workspace: event.workspace ?? current.workspace,
-            // 再開は状態だけを変える
-            ...(event.event === 'resume' ? { ...current, state: after } : {}),
-          })))
-  return { state: after, applied, changed, own, others, ended, origin }
+  const selfChanged =
+    applied &&
+    (after === null ||
+      current === null ||
+      shown(current) !==
+        shown({
+          ...event,
+          state: after,
+          workspace: event.workspace ?? current.workspace,
+          // 再開は状態だけを変える
+          ...(event.event === 'resume' ? { ...current, state: after } : {}),
+        }))
+  const changed = selfChanged || own !== null || ended.length > 0
+  return { state: after, applied, changed, selfChanged, own, others, ended, origin }
 }
 
 /** 知らせを書き換える（null なら、用済みとして消す）。読んだときから変わっていれば、何もせず null */

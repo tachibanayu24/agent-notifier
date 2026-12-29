@@ -57,7 +57,7 @@ app.post('/v1/events', async (c) => {
     .bind(event.machine)
     .first<{ n: number }>()
   const notification = notificationFor(event, machines?.n ?? 1)
-  const { state, applied, changed, own, others, origin } = await applyEvent(db, event, Date.now(), notification)
+  const { state, applied, changed, selfChanged, own, others, origin } = await applyEvent(db, event, Date.now(), notification)
 
   // フックを待たせないように、送り直しと、ほかのセッションの分は、応答を返したあとに行う
   const later = (work: Promise<unknown>) => c.executionCtx.waitUntil(work.catch(() => console.error('failed to deliver')))
@@ -65,7 +65,7 @@ app.post('/v1/events', async (c) => {
   let pushed = 0
   if (own) pushed = await deliver(c.env, own, later)
   else if (changed) {
-    const data = syncData(event.session_id, applied ? (state ?? 'ended') : 'unchanged', origin)
+    const data = syncData(event.session_id, selfChanged ? (state ?? 'ended') : 'unchanged', origin)
     pushed = await refreshWidgets(c.env, data, later)
   }
   return c.json({ ok: true, state, applied, notified: applied && notification !== null, pushed })
