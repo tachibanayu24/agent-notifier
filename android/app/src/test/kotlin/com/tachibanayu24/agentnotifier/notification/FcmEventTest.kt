@@ -241,6 +241,20 @@ class FcmEventTest {
     }
 
     @Test
+    fun lateMachineDownIsNotShownAfterUp() {
+        val data = mapOf("type" to "notify", "body" to "b", "url" to "", "session_id" to "machine:mini")
+        val down = FcmEvent.parse(data + mapOf("kind" to "wait", "title" to "[DOWN] mini", "at" to "10")) as FcmEvent.Notify
+        val up = FcmEvent.parse(data + mapOf("kind" to "done", "title" to "[UP] mini", "at" to "20")) as FcmEvent.Notify
+        // 復帰（at=20）のあとに、その前の途絶え（at=10）が届いても出さない
+        val times = rememberEventTime(emptyMap(), up)
+        assertEquals(emptyList<NotificationAction>(), planNotifications(down, lastAt = times["machine:mini"]))
+        // もう一度途絶えたあとに、送り直された前の復帰が届いても、新しい途絶えを消さない
+        val again = down.copy(at = 30L)
+        assertEquals(1, planNotifications(again, lastAt = times["machine:mini"]).size)
+        assertEquals(emptyList<NotificationAction>(), planNotifications(up, lastAt = rememberEventTime(times, again)["machine:mini"]))
+    }
+
+    @Test
     fun unchangedSyncOnlyClearsEndedSessions() {
         assertEquals(
             listOf(NotificationAction.Cancel(notificationKey("dead", NotifyKind.Wait), notAfter = 5L)),

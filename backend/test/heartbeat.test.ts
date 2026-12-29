@@ -51,7 +51,13 @@ test('途絶えは、対応が要る通知として出す', () => {
     body: 'ハートビートが 17 分途絶えています',
     url: '',
     session_id: 'machine:mini',
+    at: String(now),
   })
+})
+
+test('復帰の時刻は、必ず途絶えの通知より後にする（端末が、古い知らせとして捨てないように）', () => {
+  // ハートビートが時刻を取ってから書くまでのあいだに、見回りが途絶えを通知した
+  assert.equal(upNotification({ machine: 'mini', seen_at: now - 3 * HOUR, alerted_at: now + 5 }, now).at, String(now + 6))
 })
 
 test('戻ったら、同じまとまりの済んだ通知として出す（端末の側で、途絶えの通知が消える）', () => {
@@ -61,5 +67,6 @@ test('戻ったら、同じまとまりの済んだ通知として出す（端�
     body: 'ハートビートが 3 時間ぶりに届きました',
     url: '',
     session_id: 'machine:mini',
+    at: String(now),
   })
 })

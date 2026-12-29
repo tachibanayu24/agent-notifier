@@ -13,7 +13,7 @@ sealed interface FcmEvent {
         val sessionId: String,
         /** 通知のもとになったセッションのエージェント。セッションの通知でなければ null */
         val agent: String? = null,
-        /** もとになった出来事が起きた時刻（ミリ秒）。セッションの通知でなければ null */
+        /** もとになった出来事が起きた時刻（ミリ秒）。セッションとマシンの停止、復帰の通知に付く。順序の無い通知では null */
         val at: Long? = null,
         /** この出来事で一覧から消えた、ほかのセッション */
         val ended: List<String> = emptyList(),
