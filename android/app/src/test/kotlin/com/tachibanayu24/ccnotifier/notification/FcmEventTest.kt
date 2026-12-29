@@ -149,21 +149,29 @@ class FcmEventTest {
     }
 
     @Test
-    fun eachKindHasItsOwnGroup() {
-        assertEquals(NotifyKind.entries.size, NotifyKind.entries.map { it.group }.toSet().size)
-        assertEquals(NotifyKind.entries.size, NotifyKind.entries.map { summaryKey(it) }.toSet().size)
+    fun eachKindAndAgentHasItsOwnGroup() {
+        val pairs = NotifyKind.entries.flatMap { kind -> listOf(null, "claude", "codex").map { kind to it } }
+        assertEquals(pairs.size, pairs.map { (kind, agent) -> groupOf(kind, agent) }.toSet().size)
+        assertEquals(pairs.size, pairs.map { (kind, agent) -> summaryKey(kind, agent) }.toSet().size)
+        assert(pairs.all { (kind, agent) -> isSummary(summaryKey(kind, agent).tag) })
+        // セッションの通知を、見出しと取り違えない
+        assert(!isSummary("0f3c9e3a-session"))
+        assertEquals(groupOf(NotifyKind.Wait, null), groupOf(NotifyKind.Wait, ""))
     }
 
     @Test
-    fun groupWithOnlySummaryIsEmpty() {
+    fun summaryOfGroupWithoutChildrenIsRemoved() {
+        val waitCodex = summaryKey(NotifyKind.Wait, "codex")
         val active = listOf(
-            NotifyKind.Wait.group to true,
-            NotifyKind.Done.group to true,
-            NotifyKind.Done.group to false,
-            null to false,
+            // Codex の確認待ちは、見出しだけが残っている
+            groupOf(NotifyKind.Wait, "codex") to waitCodex,
+            // Claude Code の確認待ちは、中身がある
+            groupOf(NotifyKind.Wait, "claude") to summaryKey(NotifyKind.Wait, "claude"),
+            groupOf(NotifyKind.Wait, "claude") to notificationKey("s1", NotifyKind.Wait),
+            null to NotificationKey("other", 9),
         )
-        assertEquals(listOf(NotifyKind.Wait), emptyGroups(active))
-        assertEquals(emptyList<NotifyKind>(), emptyGroups(emptyList()))
+        assertEquals(listOf(waitCodex), emptySummaries(active))
+        assertEquals(emptyList<NotificationKey>(), emptySummaries(emptyList()))
     }
 
     @Test

@@ -167,7 +167,7 @@ private fun AgentIcon(mark: AgentMark) {
         Image(
             provider = ImageProvider(mark.icon),
             contentDescription = mark.label,
-            colorFilter = ColorFilter.tint(ColorProvider(mark.tint)),
+            colorFilter = mark.iconTint?.let { ColorFilter.tint(ColorProvider(it)) },
             modifier = GlanceModifier.size(14.dp),
         )
         Spacer(GlanceModifier.width(7.dp))

@@ -1,24 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Claude Code のロゴ。Simple Icons の claudecode.svg と同じ形 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="60"
-    android:viewportHeight="60">
-    <!--
-      Default-pose Clawd at viewport 60x60 to maximize visible size at 24dp.
-      pixel = 3w x 6h (1:2 aspect). creature 54w x 30h, centered (x=3, y=15).
-      Renders ~21.6dp wide x 12dp tall at 24dp icon size.
-    -->
-    <path android:fillColor="@android:color/white" android:pathData="
-        M12,15 h36 v6 h-36 z
-        M12,21 h6 v6 h-6 z
-        M21,21 h18 v6 h-18 z
-        M42,21 h6 v6 h-6 z
-        M6,27 h48 v6 h-48 z
-        M12,33 h36 v6 h-36 z
-        M15,39 h3 v6 h-3 z
-        M21,39 h3 v6 h-3 z
-        M36,39 h3 v6 h-3 z
-        M42,39 h3 v6 h-3 z
-    "/>
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path android:fillColor="@android:color/white" android:fillType="evenOdd" android:pathData="M21,10.5h3v3h-3v3h-1.5v3H18v-3h-1.5v3H15v-3H9v3H7.5v-3H6v3H4.5v-3H3v-3H0v-3h3v-6h18ZM6,10.5h1.5v-3H6ZM16.5,10.5H18v-3h-1.5z"/>
 </vector>
