@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
-import { aliveSessionIds, backendUrl, buildEvent, clip, loadConfig, readWaiting, workspaceTitle } from '../lib.mjs'
+import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clearWaitingExcept, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -139,6 +139,51 @@ test('通知の文面から、許可を待っているツールの名前を読�
   assert.equal(waitingFor({ message: 'Claude needs your permission to use mcp__x__y.' }).tool, 'mcp__x__y')
   assert.equal(waitingFor({ message: 'Claude is waiting for your input' }).tool, '')
   assert.deepEqual(waitingFor({ agent_id: 'sub1' }), { actor: 'sub1', tool: '' })
+})
+
+// ここから下の入力の形は、Claude Code 2.1.358 のフックの入力から取った。Notification の文面には、ツールの名前が無い
+const request = (command, agent_id) => ({
+  hook_event_name: 'PermissionRequest', session_id: 's1', cwd: '/x', tool_name: 'Bash', tool_input: { command, description: 'd' }, ...(agent_id ? { agent_id } : {}),
+})
+const ran = (command, agent_id) => ({ ...request(command, agent_id), hook_event_name: 'PostToolUse', tool_use_id: `toolu_${command}` })
+const batch = (agent_id) => ({ hook_event_name: 'PostToolBatch', session_id: 's1', cwd: '/x', tool_calls: [], ...(agent_id ? { agent_id } : {}) })
+const notice = (notification_type = 'permission_prompt', message = 'Claude needs your permission') => ({
+  hook_event_name: 'Notification', session_id: 's1', cwd: '/x', notification_type, message,
+})
+
+test('許可を求めたツールの入力まで同じツールが動いたときだけ、再開とする', () => {
+  const waiting = [waitingFor(request('touch a'))]
+  assert.equal(eventFor(request('touch a'), null), 'request')
+  assert.equal(eventFor(ran('echo ok'), waiting), null)
+  assert.equal(eventFor(ran('touch a', 'sub1'), waiting), null)
+  assert.equal(eventFor(ran('touch a'), waiting), 'resume')
+  // 質問のツールの入力には、答えが足されて届く
+  const ask = { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which?' }] } }
+  const answered = { ...ask, hook_event_name: 'PostToolUse', tool_input: { ...ask.tool_input, answers: { 'Which?': 'X' }, annotations: {} } }
+  assert.equal(eventFor(answered, [waitingFor({ ...ask, hook_event_name: 'PermissionRequest' })]), 'resume')
+})
+
+test('確認待ちの目印に、ツールの入力をそのまま書かない', () => {
+  assert.ok(!JSON.stringify(waitingFor(request('curl -H "Authorization: Bearer secret"'))).includes('secret'))
+})
+
+test('同じところのツールがまとめて片付いたら、断られたものも含めて、答えが出たとする', () => {
+  const waiting = [waitingFor(request('touch a', 'sub1'))]
+  assert.equal(eventFor(batch('sub1'), waiting), 'resume')
+  assert.equal(eventFor(batch('sub2'), waiting), null)
+  assert.equal(eventFor(batch(), waiting), null)
+  assert.equal(eventFor(batch(), null), null)
+})
+
+test('MCP の入力待ちは、その答えが返ったときだけ再開とする', () => {
+  for (const type of ['elicitation_dialog', 'elicitation_url_dialog']) {
+    const waiting = [waitingFor(notice(type, 'Claude Code needs your input'))]
+    assert.equal(eventFor(ran('echo ok'), waiting), null)
+    assert.equal(eventFor(batch(), waiting), null)
+    assert.equal(eventFor(notice('elicitation_response'), waiting), 'resume')
+  }
+  assert.equal(eventFor(notice('elicitation_response'), null), null)
+  assert.equal(eventFor(notice('elicitation_response'), [waitingFor(request('touch a'))]), null)
 })
 
 test('手番の始まりは、本人の最後の入力の時刻', () => {
@@ -588,6 +633,214 @@ test('知らないエージェントの名前で呼ばれたら、何も送ら�
   assert.deepEqual(await runHook(stop, tmp, {}, ['unknown']), { code: 0, stdout: '' })
   assert.deepEqual(await runHook(stop, tmp, {}, ['claude']), { code: 0, stdout: '' })
   assert.deepEqual(received.map((r) => r.body.agent), ['claude'])
+})
+
+/** 目印が `ms` 前に書かれたことにする（書いた時刻は、ファイルの名前と中身にある） */
+function age(home, ms) {
+  const dir = join(home, '.cache/agent-notifier/waiting/s1')
+  for (const name of readdirSync(dir)) {
+    const [at, ...rest] = name.split('-')
+    const entry = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+    writeFileSync(join(dir, name), JSON.stringify({ ...entry, since: entry.since - ms }))
+    renameSync(join(dir, name), join(dir, [Number(at) - ms, ...rest].join('-')))
+  }
+}
+
+async function hooked(t) {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const run = async (...inputs) => {
+    for (const input of inputs) assert.deepEqual(await runHook(input, tmp), { code: 0, stdout: '' })
+  }
+  return { run, events: () => received.map((r) => r.body.event), marks: () => readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')) }
+}
+
+test('通知が届く前に答えた許可では、何も送らない', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a'), ran('touch a'), request('touch b'), batch())
+  assert.deepEqual(events(), [])
+  assert.equal(marks(), null)
+})
+
+test('ほかのツールが動いても確認待ちのままにし、許可したツールが動いたら再開を送る', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a'))
+  age(tmp, 6000)
+  await run(notice(), ran('echo ok'), ran('touch a', 'sub1'), batch('sub1'))
+  assert.deepEqual(events(), ['wait'])
+  await run(ran('touch a'), batch())
+  assert.deepEqual(events(), ['wait', 'resume'])
+  assert.equal(marks(), null)
+})
+
+test('許可を断って手番が続いたら、再開を送る', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  await run(notice(), batch('sub1'))
+  assert.deepEqual(events(), ['wait', 'resume'])
+  assert.equal(marks(), null)
+})
+
+test('通知は、数秒前に求めた許可のものとみなし、承認されて動いている途中のツールと取り違えない', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  // sub1 の許可には通知の前に答えたが、ツールはまだ動いている。sub3 は求めたばかりで、通知はまだ届かない
+  await run(request('sleep 100', 'sub1'))
+  age(tmp, 60_000)
+  await run(request('touch a', 'sub2'))
+  age(tmp, 6000)
+  await run(request('touch b', 'sub3'), notice())
+  assert.deepEqual(marks().filter((w) => !w.quiet).map((w) => w.actor), ['sub2'])
+  await run(ran('touch a', 'sub2'))
+  assert.deepEqual(events(), ['wait', 'resume'])
+})
+
+test('再び届いた通知を、先に承認されて動いている途中のツールのものと取り違えない', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('sleep 100', 'sub1'))
+  age(tmp, 60_000)
+  await run(request('touch a', 'sub2'))
+  age(tmp, 6000)
+  await run(notice(), notice())
+  assert.deepEqual(marks().filter((w) => !w.quiet).map((w) => w.actor), ['sub2'])
+  await run(ran('touch a', 'sub2'))
+  assert.deepEqual(events(), ['wait', 'wait', 'resume'])
+})
+
+test('ほぼ同時に求めた許可は、通知が届くたびに 1 件ずつ、知らせたものにする', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a', 'sub1'), request('touch b', 'sub2'))
+  age(tmp, 6000)
+  await run(notice(), notice())
+  assert.equal(marks().filter((w) => !w.quiet).length, 2)
+  await run(ran('touch b', 'sub2'), ran('touch a', 'sub1'))
+  assert.deepEqual(events(), ['wait', 'wait', 'resume'])
+})
+
+test('ほぼ同時に求めた許可の通知が並んで届いても、どちらも知らせたものにする', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  for (let i = 0; i < 5; i++) {
+    await run(request('touch a', 'sub1'), request('touch b', 'sub2'))
+    age(tmp, 6000)
+    await Promise.all([run(notice()), run(notice())])
+    assert.equal(marks().filter((w) => !w.quiet).length, 2)
+    await run(batch('sub1'), batch('sub2'))
+  }
+  assert.equal(events().filter((e) => e === 'resume').length, 5)
+})
+
+test('許可の通知がもう一度届いたら、それを最後に知らせた待ちとして扱う', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  await run(notice(), notice('elicitation_dialog', 'Claude Code needs your input'), notice(), batch('sub1'))
+  // 端末に出ている許可には答えが出たので、残っている MCP の入力待ちを出し直す
+  assert.deepEqual(events(), ['wait', 'wait', 'wait', 'wait'])
+  assert.equal(marks().length, 1)
+})
+
+test('目印を書き直せないときも、フックは終わる', { skip: process.getuid?.() === 0 && 'root は書き込みの制限を受けない' }, async (t) => {
+  const { run } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
+  chmodSync(dir, 0o555)
+  t.after(() => chmodSync(dir, 0o755))
+  const started = Date.now()
+  await run(notice())
+  assert.ok(Date.now() - started < 3000)
+})
+
+test('MCP の入力に答えても、まだ待っている許可があれば、その本文で確認待ちを送り直す', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  await runHook(request('touch a', 'sub1'), tmp)
+  age(tmp, 6000)
+  for (const input of [notice(), notice('elicitation_dialog', 'Claude Code needs your input'), notice('elicitation_response')]) await runHook(input, tmp)
+  assert.deepEqual(received.map((r) => [r.body.event, r.body.message]), [
+    ['wait', 'Claude needs your permission'], ['wait', 'Claude Code needs your input'], ['wait', 'Claude needs your permission'],
+  ])
+})
+
+test('待ちを片付けるときに、一覧を読んだあとに書かれた待ちを消さない', () => {
+  const dir = join(tmp, 'waiting/s1')
+  addWaiting(dir, { actor: '', tool: 'Bash' })
+  const seen = readWaiting(dir)
+  writeFileSync(join(dir, '9999999999999-1.json'), JSON.stringify({ actor: 'sub1', tool: 'Bash' }))
+  assert.deepEqual(clearWaitingExcept(dir, seen, () => false), [])
+  assert.deepEqual(readWaiting(dir).map((w) => w.actor), ['sub1'])
+  clearWaitingExcept(dir, readWaiting(dir), () => false)
+  assert.equal(existsSync(dir), false)
+})
+
+test('知らせたことを書き直しているあいだに答えが出ても、目印を残さない', () => {
+  const dir = join(tmp, 'waiting/s1')
+  addWaiting(dir, waitingFor(request('touch a')))
+  const seen = readWaiting(dir)
+  assert.ok(announceWaiting(dir, seen[0]))
+  // 書き直す前の一覧を読んでいたフックも、書き直した目印を外す
+  const taken = takeWaiting(dir, seen, ran('touch a'))
+  assert.deepEqual(taken.map((w) => w.quiet), [false])
+  assert.equal(readWaiting(dir), null)
+  assert.equal(announceWaiting(dir, seen[0]), null)
+  // まとめて外すときに、書き直されたのが一部だけでも、残さない
+  mkdirSync(dir, { recursive: true })
+  for (const i of [1, 2]) writeFileSync(join(dir, `${i}-1.quiet.json`), JSON.stringify(waitingFor(request(`touch ${i}`))))
+  const list = readWaiting(dir)
+  announceWaiting(dir, list[0])
+  assert.equal(takeWaiting(dir, list, batch(), claude.answeredBy).length, 2)
+  assert.equal(readWaiting(dir), null)
+})
+
+test('同じ許可の通知がもう一度届いても、1 回の答えで再開を送る', async (t) => {
+  const { run, events } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  await run(notice(), notice(), ran('touch a', 'sub1'))
+  assert.deepEqual(events(), ['wait', 'wait', 'resume'])
+})
+
+test('送れなかった再開の目印は、次のどのツールでも片付き、新しい許可の答えを横取りしない', () => {
+  const resend = { actor: null, tool: '', resend: true }
+  const next = waitingFor(request('touch b'))
+  assert.equal(eventFor(ran('echo ok', 'sub1'), [resend]), 'resume')
+  assert.deepEqual(claude.answeredBy([resend, next], ran('echo ok')), [resend])
+  assert.deepEqual(claude.answeredBy([resend, next], ran('touch b')), [next, resend])
+})
+
+test('ほかのサブエージェントの完了を受けて本体の手番が始まっても、確認待ちのままにする', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  const base = { session_id: 's1', cwd: '/x' }
+  await run(
+    notice(),
+    { ...base, hook_event_name: 'UserPromptSubmit', prompt: '<task-notification>\n<task-id>sub2</task-id>' },
+    { ...base, hook_event_name: 'Stop', background_tasks: [subagent] },
+  )
+  assert.deepEqual(events(), ['wait'])
+  await run(batch('sub1'), { ...base, hook_event_name: 'Stop', background_tasks: [] })
+  assert.deepEqual(events(), ['wait', 'resume', 'stop'])
+  assert.equal(marks(), null)
+})
+
+test('本人の入力で、本体の確認待ちは片付ける', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a'))
+  age(tmp, 6000)
+  await run(notice(), { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: '/x', prompt: 'やって' })
+  assert.deepEqual(events(), ['wait', 'prompt'])
+  assert.equal(marks(), null)
+})
+
+test('人が向き合っていないセッションの許可では、目印を残さない', async (t) => {
+  const { run, marks } = await hooked(t)
+  mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
+  writeFileSync(join(tmp, '.claude/sessions/1.json'), JSON.stringify({ sessionId: 's1', kind: 'interactive', entrypoint: 'sdk-cli', pid: process.pid }))
+  await run(request('touch a'))
+  assert.equal(marks(), null)
 })
 
 test('構文が正しい', () => {

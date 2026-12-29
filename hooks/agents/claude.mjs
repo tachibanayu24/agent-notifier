@@ -2,10 +2,19 @@
 
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { aliveSessionIds, answered, commonEventFor, readSessions, readTail, secondsSince, stoppedByUser } from '../lib.mjs'
+import { actorOf, aliveSessionIds, answered, commonEventFor, fingerprint, readSessions, readTail, secondsSince, stoppedByUser } from '../lib.mjs'
 
 /** 許可や質問で、本人の入力を待っていることを表す通知の種類 */
 const WAITING = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog']
+
+/** MCP の入力待ちの目印に、ツールの名前の代わりに書く値。同じ名前のツールは無いので、ツールが動いても解除されない */
+const ELICITATION = '(elicitation)'
+
+/** `permission_prompt` の通知は、許可を求めてから約 6 秒後に届く。それより少し短い長さ（ミリ秒） */
+const PROMPT_AFTER_MS = 5000
+
+/** この長さ（ミリ秒）のうちに求めた許可は、通知が求めた順に届くとは限らないものとして扱う */
+const TOGETHER_MS = 3000
 
 /** このフックを呼んだ Claude Code の、設定のディレクトリ */
 const configDir = ({ home, env }) => env.CLAUDE_CONFIG_DIR || join(home, '.claude')
@@ -56,15 +65,61 @@ function aliveIn(where) {
 
 /**
  * 確認待ちの目印に書く内容。
- * Notification フックの入力には、どのツールの許可かを示す項目が無いので、通知の文面から読む。
- * 待っているのが本体かサブエージェントかは、入力にあるときだけ分かる。
+ * 許可は、求めた時点の PermissionRequest で書いておき、数秒後の Notification で知らせる（announces）。
+ * Notification の入力には、誰のどのツールの許可かを示す項目が無い。PermissionRequest が届かない許可
+ * （サンドボックスの中の通信、フックを登録していない）では、通知の文面にツールの名前があれば読む。
  */
 export function waitingFor(input) {
+  if (input?.hook_event_name === 'PermissionRequest') {
+    return { actor: actorOf(input), tool: input.tool_name ?? '', input: fingerprint(input.tool_input), quiet: true }
+  }
+  if (input?.notification_type?.startsWith('elicitation_')) return { actor: null, tool: ELICITATION }
   return {
     actor: typeof input?.agent_id === 'string' ? input.agent_id : null,
     tool: /permission to use ([\w-]+)/.exec(input?.message ?? '')?.[1] ?? '',
   }
 }
+
+/**
+ * この通知が知らせている、PermissionRequest で書いた待ち。分からなければ null。
+ * 通知には、どの許可のものかが書かれていないので、届く時刻から選ぶ。通知の前に承認されて、まだ動いているツールの待ちも
+ * 残っているので、通知が届くだけの時間がたったもののうち、いちばん新しいものにする。
+ * 答えるまでのあいだに、同じ許可の通知がもう一度届くことがある。もう知らせた待ちより前に求めた許可は、
+ * 通知の前に承認されたものなので、選ばずに、もう知らせた待ちを返す
+ */
+export function announces(input, waiting, now) {
+  if (input.notification_type !== 'permission_prompt') return null
+  const requests = (waiting ?? []).filter((w) => w.input)
+  const quiet = requests.filter((w) => w.quiet)
+  const told = requests.findLast((w) => !w.quiet)
+  const due = quiet.findLast((w) => now - w.at >= PROMPT_AFTER_MS && (!told || w.at > told.since - TOGETHER_MS))
+  return due ?? told ?? quiet.at(-1) ?? null
+}
+
+/**
+ * 確認待ちのうち、この入力で答えが出たもの。
+ * 断ったツールでは PostToolUse が届かないが、同じところがまとめて頼んだツールがすべて片付くと、断ったものも含めて PostToolBatch が届く
+ */
+export function answeredBy(waiting, input) {
+  const all = waiting ?? []
+  switch (input?.hook_event_name) {
+    case 'PostToolBatch':
+      return all.filter((w) => w.tool !== ELICITATION && (w.actor === null || w.actor === actorOf(input)))
+    case 'Notification':
+      return input.notification_type === 'elicitation_response' ? all.filter((w) => w.tool === ELICITATION).slice(0, 1) : []
+    default:
+      return answered(all, input)
+  }
+}
+
+/**
+ * 本体の手番が始まっても続く確認待ちか。サブエージェントの待ちは、本体の手番と関係なく続く。
+ * バックグラウンドの作業の完了を受けて始まった手番（UserPromptSubmit が届く）では、本体は待っていなかったので、
+ * 誰の待ちか分からないものも続いている。
+ * 手番の終わりは、サブエージェントが 1 つも残っていないときだけ送るので、待ちも残らない
+ */
+export const outlives = (w, input) =>
+  input.hook_event_name === 'UserPromptSubmit' && (w.actor === null ? /^\s*<task-notification>/.test(input.prompt ?? '') : w.actor !== '')
 
 /**
  * 完了すると、本人の入力が無くても本体の手番が再開される、バックグラウンドの作業の種類（Stop の入力の `background_tasks` の `type`）。
@@ -81,10 +136,14 @@ const awaitsBackground = ({ background_tasks: tasks }) =>
 export function eventFor(input, waiting) {
   switch (input?.hook_event_name) {
     case 'Notification':
-      return WAITING.includes(input.notification_type) ? 'wait' : null
+      if (WAITING.includes(input.notification_type)) return 'wait'
+      return answeredBy(waiting, input).length > 0 ? 'resume' : null
+    case 'PermissionRequest':
+      return 'request'
     case 'PostToolUseFailure':
-      // 承認したツールが失敗で終わったときも、本人は答えている
-      return answered(waiting, input) ? 'resume' : null
+    case 'PostToolBatch':
+      // 承認したツールが失敗で終わったときも、断ったときも、本人は答えている
+      return answeredBy(waiting, input).length > 0 ? 'resume' : null
     case 'StopFailure':
       // API のエラーで手番が終わった。Stop は届かない
       return 'fail'
@@ -96,8 +155,12 @@ export function eventFor(input, waiting) {
   }
 }
 
+/** 許可の通知の文面（2.1.358）。許可を求めた時点では、通知の文面がまだ届いていない */
+const PERMISSION_MESSAGE = 'Claude needs your permission'
+
 /** 通知の本文。確認待ちでは通知の文面、手番の終わりでは最後の発言、失敗では画面に出たエラー。 */
 export function messageFor(input, event) {
+  if (event === 'request') return PERMISSION_MESSAGE
   if (event === 'wait') return input.message
   if (event === 'fail') return input.last_assistant_message || input.error_details || input.error
   // 本人以外が止めた手番では、止めた理由が届く
@@ -153,6 +216,9 @@ export const claude = {
   sessionEnv: 'CLAUDE_CODE_SESSION_ID',
   eventFor,
   waitingFor,
+  announces,
+  answeredBy,
+  outlives,
   messageFor,
   turnSeconds,
   url: sessionUrl,

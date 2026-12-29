@@ -8,9 +8,9 @@
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, fingerprint, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 const SESSION_ENV = 'CODEX_SESSION_ID'
@@ -28,6 +28,9 @@ const ASYNC_QUESTION_TOOL = 'request_user_input_async'
 const sessionsDir = (home) => trackedDir(home, 'codex')
 /** 終わりを待っている `/review` の手番を書き残すディレクトリ。手番 1 つを、手番の ID を名前にした 1 ファイルで置く */
 const reviewsDir = (home) => join(home, '.cache/agent-notifier/codex-reviews')
+
+/** 本体の手番が止まっているセッションを書き残すディレクトリ。セッション 1 つを、ID を名前にした空のファイルで置く */
+const idleDir = (home) => join(home, '.cache/agent-notifier/codex-idle')
 
 /** ChatGPT のアプリのツール。レビュアーをアプリごとに変えられて、どちらに回るかが会話記録からは分からない */
 const APP_TOOL = 'mcp__codex_apps__'
@@ -79,12 +82,48 @@ export function eventFor(input, waiting) {
   }
 }
 
-/** 確認待ちの目印に書く内容。 */
+/**
+ * 許可を求めたときと、動いたあとで、入力が同じだと言えるコマンドか。
+ * 同じ Bash でも、通信の許可では、コマンドが分からずに送り先が入っていることがある。
+ * ほかのツールの入力は、同じとは限らない（apply_patch は、許可を求めるときだけ末尾の改行が落ちる）
+ */
+const comparable = ({ tool_name, tool_input }) =>
+  tool_name === 'Bash' && typeof tool_input?.command === 'string' && !tool_input.description?.startsWith?.('network-access ')
+
+/**
+ * 確認待ちの目印に書く内容。
+ * PermissionRequest には tool_use_id が無いので、コマンドの許可では、コマンドで対応を取る。質問（PreToolUse）にはある。
+ * サブエージェントの待ちには、続いているかを後で確かめるために（outlives）、会話記録と手番の ID も書く
+ */
 export const waitingFor = (input) => ({
   actor: actorOf(input),
   tool: typeof input?.tool_name === 'string' ? input.tool_name : '',
+  ...(input?.tool_use_id ? { id: input.tool_use_id } : {}),
+  ...(input && comparable(input) ? { input: fingerprint({ command: input.tool_input.command }) } : {}),
+  ...(actorOf(input) && input.turn_id ? { turn: { id: input.turn_id, transcript: input.transcript_path } } : {}),
   ...(input?.tool_name === ASYNC_QUESTION_TOOL ? { untilPrompt: true } : {}),
 })
+
+/** 会話記録の末尾に、この手番の終わりがあるか。会話記録を読めなければ、終わったものとして扱う */
+function turnEnded({ id, transcript }) {
+  const lines = readTail(transcript)?.split('\n')
+  if (!lines) return true
+  return lines.some((line) => {
+    if (!line.includes('"turn_aborted"') && !line.includes('"task_complete"')) return false
+    try {
+      const { type, payload } = JSON.parse(line)
+      return type === 'event_msg' && ['turn_aborted', 'task_complete'].includes(payload?.type) && payload.turn_id === id
+    } catch {
+      return false
+    }
+  })
+}
+
+/**
+ * 本体の手番が始まっても終わっても続く確認待ちか。サブエージェントは、本体が止まっても動き続ける。
+ * 許可を断られたサブエージェントの手番は打ち切られるが、フックが呼ばれないので、会話記録で確かめる
+ */
+export const outlives = (w) => Boolean(w.actor && w.turn) && !turnEnded(w.turn)
 
 /**
  * 確認待ちの通知の本文。許可では、求めている理由。無ければツールの名前。質問では、最初の質問。
@@ -245,6 +284,20 @@ export function sessionUrl(env, input) {
   return host ? `https://chatgpt.com/codex/remote/thread/${id}?hostId=${host}` : null
 }
 
+/**
+ * 本体の手番が止まっているかを調べる関数を返す。セッションごとの空のファイルで書き残し、本体の出来事だけが書き換える
+ * （並んで動くサブエージェントのフックは、読むだけにする）。
+ * サブエージェントが終わっても、止まった本体の手番は始まらない
+ */
+function idleState(dir, sessionId, event) {
+  const path = join(dir, sessionId)
+  if (event === 'stop') {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path, '')
+  } else if (['start', 'prompt', 'end'].includes(event)) rmSync(path, { force: true })
+  return () => existsSync(path)
+}
+
 /** 常駐の `codex app-server` のコマンドラインか */
 export const isDaemon = (args) => /(^|\s)app-server(\s|$)/.test(args)
 
@@ -256,6 +309,7 @@ export const codex = {
   normalize,
   eventFor,
   waitingFor,
+  outlives,
   messageFor,
   turnSeconds,
   url: sessionUrl,
@@ -273,9 +327,10 @@ export const codex = {
     // 環境変数は、最初に常駐のプロセスを起動した端末のもの。プロセスも、セッションが終わっても生き続ける
     const process = findAncestor([codex.command])
     const daemon = process !== null && isDaemon(processArgs(process.pid))
+    const idle = idleState(idleDir(home), input.session_id, event)
     if (event === 'end') forget(dir, input.session_id)
     else remember(dir, input.session_id, daemon ? null : process)
-    return { name: null, detached: daemon }
+    return { name: null, detached: daemon, idle }
   },
   aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),
 }
