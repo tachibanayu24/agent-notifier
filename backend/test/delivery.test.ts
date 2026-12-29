@@ -42,6 +42,18 @@ test('反映する前に D1 が失敗したら、フックの送り直しで反�
   assert.equal((await backend.post('/v1/events', event('wait', 100))).body.pushed, 1)
 })
 
+test('時刻の無い出来事は、D1 を読む前の、届いた時刻に起きたことにする', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const backend = start(t)
+  const prepare = backend.db.prepare
+  backend.db.prepare = (sql) => {
+    if (sql.includes('COUNT')) t.mock.timers.setTime(NOW + 1000)
+    return prepare(sql)
+  }
+  await backend.post('/v1/events', { ...event('wait', 0), at: undefined })
+  assert.equal(backend.sent[0]?.data.at, String(NOW))
+})
+
 test('反映したあとに処理が打ち切られても、見回りで通知する', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
   const backend = start(t)

@@ -287,5 +287,6 @@ const ABSENT_FOR_MS = 24 * 3600 * 1000
 export const sweep = (db: Database, now: number, staleAfterMs: number): Promise<unknown> =>
   db.batch([
     db.prepare('DELETE FROM sessions WHERE updated_at < ?').bind(now - staleAfterMs),
-    db.prepare('DELETE FROM absent_sessions WHERE event_at < ?').bind(now - ABSENT_FOR_MS),
+    // まだ届いていない知らせがあれば、行と同じ長さまで残す
+    db.prepare('DELETE FROM absent_sessions WHERE event_at < ?1 AND (unsent IS NULL OR event_at < ?2)').bind(now - ABSENT_FOR_MS, now - staleAfterMs),
   ])

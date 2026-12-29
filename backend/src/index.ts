@@ -51,13 +51,14 @@ app.post('/v1/events', async (c) => {
   const event = parseEvent(await c.req.json().catch(() => null))
   if (!event) return c.json({ error: 'invalid event' }, 400)
   const db = c.env.DB
+  const now = Date.now()
   // 通知は出来事の反映と同時に書くので、題に要るマシンの数は先に数える。ここで失敗しても、まだ反映していないので、フックが送り直せる
   const machines = await db
     .prepare('SELECT COUNT(*) AS n FROM (SELECT machine FROM sessions UNION SELECT ?)')
     .bind(event.machine)
     .first<{ n: number }>()
   const notification = notificationFor(event, machines?.n ?? 1)
-  const { state, applied, changed, selfChanged, own, others, origin } = await applyEvent(db, event, Date.now(), notification)
+  const { state, applied, changed, selfChanged, own, others, origin } = await applyEvent(db, event, now, notification)
 
   // フックを待たせないように、送り直しと、ほかのセッションの分は、応答を返したあとに行う
   const later = (work: Promise<unknown>) => c.executionCtx.waitUntil(work.catch(() => console.error('failed to deliver')))

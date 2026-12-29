@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { HookEvent } from '../src/events.ts'
-import { applyEvent, isPending, replacePending, sweep, type Applied, type Database, type Pending } from '../src/sessions.ts'
+import { allPending, applyEvent, isPending, replacePending, sweep, type Applied, type Database, type Pending } from '../src/sessions.ts'
 import type { Notification } from '../src/notification.ts'
 import { memoryDatabase } from './database.ts'
 
@@ -122,6 +122,20 @@ test('同じミリ秒に別の出来事が挟まっても、送り直しを反�
   }
   for (const id of ['a', 'b', 'c', 'd']) assert.equal((await applyEvent(db, withId(id, event('s', 'wait', 100)), 100)).applied, false, id)
   assert.deepEqual(states(db), { s: 'working' })
+})
+
+test('まだ届いていない知らせは、行の無いセッションの記録と一緒に消さない', async () => {
+  const day = 24 * 3600_000
+  const db = database()
+  for (const id of ['owed', 'sent']) await applyEvent(db, event(id, 'wait', 1), 1)
+  await applyEvent(db, event('owed', 'end', 2), 2)
+  const { own } = await applyEvent(db, event('sent', 'end', 2), 2)
+  await replacePending(db, own!, null)
+  await sweep(db, 2 * day, 7 * day)
+  assert.deepEqual((await allPending(db)).map((p) => p.session_id), ['owed'])
+  // 届く見込みが無いまま、残り続けることもない
+  await sweep(db, 8 * day, 7 * day)
+  assert.deepEqual(await allPending(db), [])
 })
 
 test('時刻の無い再開を送り直しても、そのあいだに起きた確認待ちを捨てない', async () => {
