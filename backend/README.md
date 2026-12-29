@@ -81,10 +81,10 @@ FCM で送るのは data メッセージだけ。
 
 | `type` | 中身 | 優先度 |
 |---|---|---|
-| `notify` | `kind`、`title`、`body`、`url`、`session_id`、セッションの通知では `agent`、`at`、`ended` | high |
+| `notify` | `kind`、`title`、`body`、`url`、`session_id`、セッションの通知では `agent`、`at` | high |
 | `sync` | `session_id`、`state`（`working`、`waiting`、`idle`、`ended`、`unchanged`）、`at`、`ended` | normal |
 
-`at` は、もとになった出来事が起きた時刻。FCM は届く順を保証しないので、端末は、これより後の出来事で出した確認待ちの通知を消さない。`ended` は、その出来事で一覧から消えたセッションの ID（カンマ区切り）で、端末はそれらの確認待ちの通知を消す。FCM の data は 4096 バイトまでなので、1 通に収まらない分は別の `sync` に分けて送る。`state` が `unchanged` の `sync` は、`ended` だけを伝える。
+`at` は、もとになった出来事が起きた時刻。FCM は届く順を保証しないので、端末は、これより後の出来事で出した確認待ちの通知を消さない。`ended` は、その出来事で一覧から消えたセッションの ID（カンマ区切り）で、端末はそれらの確認待ちの通知を消す。FCM の data は 4096 バイトまでなので、1 通に収まらない分と、通知と一緒に分かった分は、別の `sync` に分けて送る。`state` が `unchanged` の `sync` は、`ended` だけを伝える。
 
 `sync` のうち、ウィジェットに一覧を取り直させるだけのものには、`collapse_key` と 15 分の TTL を付ける（端末がつながらないあいだに溜まっても、最後の 1 通だけが届く）。`ended` を運ぶものと、確認待ちか失敗のあとのものは、端末に出ている通知を消すので付けない。
 

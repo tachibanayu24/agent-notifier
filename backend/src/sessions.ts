@@ -181,10 +181,10 @@ export interface Unsent {
   not_before: number
 }
 
-/** 1 台にも送れなかった通知を、見回りで送り直すために残す。そのあとに別の出来事を反映していたら、用済みなので残さない */
-export const keepUnsent = (db: Database, sessionId: string, eventId: string, unsent: Unsent): Promise<unknown> =>
+/** 1 台にも送れなかった通知を、見回りで送り直すために残す（null なら取り消す）。そのあとに別の出来事を反映していたら、用済みなので残さない */
+export const keepUnsent = (db: Database, sessionId: string, eventId: string, unsent: Unsent | null): Promise<unknown> =>
   db.batch([
-    db.prepare('UPDATE sessions SET unsent = ?1 WHERE session_id = ?2 AND event_id = ?3').bind(JSON.stringify(unsent), sessionId, eventId),
+    db.prepare('UPDATE sessions SET unsent = ?1 WHERE session_id = ?2 AND event_id = ?3').bind(unsent && JSON.stringify(unsent), sessionId, eventId),
   ])
 
 /** そのセッションに最後に反映した出来事か */

@@ -66,16 +66,26 @@ app.post('/v1/events', async (c) => {
   return c.json({ ok: true, state, applied, notified: notification !== null, pushed })
 })
 
+/** 応答のあとの送り直しが終わるまで、見回りに同じ通知を送らせない長さ */
+const REDELIVERING_MS = 60_000
+
 /**
- * 一時的な失敗で送れなかった端末へ送り直す。それでも 1 台にも送れなかった通知は、見回りで送り直すために残す。
+ * 一時的な失敗で送れなかった端末へ送り直す。それでも 1 台にも送れなかった通知は、見回りで送り直す。
  * 通知は、待つあいだに次の出来事が届いたら（確認待ちに答えが出たなど）用済みになる
  */
 async function redeliver(env: Bindings, eventId: string, message: Message, first: Delivery): Promise<void> {
   const { type, session_id: sessionId = '' } = message.data
-  const needed = async () => type !== 'notify' || (await isLatest(env.DB, sessionId, eventId))
-  const { sent, retry } = await retrySoon(env, message, first, needed)
-  if (type !== 'notify' || sent > 0 || retry.length === 0) return
-  await keepUnsent(env.DB, sessionId, eventId, { data: message.data, not_before: Date.now() + waitFor(retry) })
+  if (type !== 'notify') {
+    await retrySoon(env, message, first, async () => true)
+    return
+  }
+  const keep = (wait: number) => keepUnsent(env.DB, sessionId, eventId, { data: message.data, not_before: Date.now() + wait })
+  // 待つ前に残す。待っているあいだに Workers が処理を打ち切っても、見回りで送り直せるように
+  if (first.sent === 0) await keep(Math.max(waitFor(first.retry), REDELIVERING_MS))
+  const { sent, retry } = await retrySoon(env, message, first, () => isLatest(env.DB, sessionId, eventId))
+  if (first.sent > 0) return
+  if (sent === 0 && retry.length > 0) await keep(waitFor(retry))
+  else await keepUnsent(env.DB, sessionId, eventId, null)
 }
 
 app.post('/v1/help', async (c) => {

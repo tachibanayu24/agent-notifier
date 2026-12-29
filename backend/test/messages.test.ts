@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { dataSize, joinWithin, messagesFor } from '../src/messages.ts'
+import { joinWithin, messagesFor } from '../src/messages.ts'
 import type { Notification } from '../src/notification.ts'
 
 const event = { session_id: 's1', at: 5 }
+/** FCM が数える、data の大きさ（バイト） */
+const dataSize = (data: Record<string, string>) => Buffer.byteLength(Object.entries(data).flat().join(''))
 const wait: Notification = { kind: 'wait', title: '✋ [WAIT] W', body: 'b', url: '', session_id: 's1' }
 const result = (extra: object = {}) => ({ state: 'waiting' as const, applied: true, changed: true, clearsNotice: false, ended: [] as string[], ...extra })
 
@@ -36,14 +38,14 @@ test('反映しなかった出来事でも、一覧から消えたセッショ�
 
 test('消えたセッションが多いときは、FCM の上限に収まるように分ける', () => {
   const ended = Array.from({ length: 300 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
-  const messages = messagesFor(event, result({ ended }), wait, 100)
+  const messages = messagesFor(event, result({ ended }), null, 100)
   assert.ok(messages.length > 1)
   for (const message of messages) assert.ok(dataSize(message.data) <= 4000, String(dataSize(message.data)))
   assert.deepEqual(messages.flatMap((m) => m.data.ended.split(',')), ended)
   assert.deepEqual(messages.slice(1).map((m) => [m.data.type, m.data.state]), messages.slice(1).map(() => ['sync', 'unchanged']))
 })
 
-test('通知が大きいときは、消えたセッションを通知に載せない', () => {
+test('消えたセッションは通知に載せない（通知が用済みになっても伝わるように）', () => {
   // 上限いっぱいの題、本文、URL、ID（日本語は 1 文字 3 バイト）
   const big: Notification = { kind: 'wait', title: 'あ'.repeat(210), body: 'あ'.repeat(300), url: `https://${'a'.repeat(492)}`, session_id: 'あ'.repeat(200) }
   const ended = Array.from({ length: 5 }, (_, i) => `${i}`.repeat(200))

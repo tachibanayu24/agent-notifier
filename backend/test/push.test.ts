@@ -87,6 +87,37 @@ test('送り直すのを待つあいだに答えが出た確認待ちは、送�
   assert.deepEqual(unsent(backend), [null])
 })
 
+test('送り直すのを待つあいだに処理が打ち切られても、見回りで送り直す', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1797140000000 })
+  const backend = start(t)
+  backend.fcm = () => failure(503)
+  await backend.post('/v1/events', event('wait', 1))
+  // 待ちが明ける前に打ち切られた
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate)
+  backend.fcm = ok
+  // 打ち切られていなければ送り直している最中なので、すぐの見回りでは送らない
+  backend.background.length = 0
+  await backend.cron()
+  assert.equal(backend.sent.length, 1)
+  t.mock.timers.reset()
+  t.mock.timers.enable({ apis: ['Date'], now: 1797140000000 + 300_000 })
+  await backend.cron()
+  assert.equal(backend.sent.length, 2)
+})
+
+test('通知が用済みになっても、一緒に分かった、消えたセッションは知らせる', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const backend = start(t)
+  await backend.post('/v1/events', event('wait', 1, { session_id: 'dead' }))
+  backend.fcm = () => failure(503)
+  await backend.post('/v1/events', event('wait', 2, { alive: { claude: ['s1'] } }))
+  backend.fcm = ok
+  await backend.post('/v1/events', event('resume', 3))
+  const before = backend.sent.length
+  await backend.settle()
+  assert.deepEqual(backend.sent.slice(before).map((m) => [m.data.type, m.data.ended]), [['sync', 'dead']])
+})
+
 test('見回りは、FCM に指定された長さを空けてから送り直す', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1797140000000 })
   const backend = start(t)
