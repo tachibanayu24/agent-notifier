@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { codex, eventFor, isDaemon, isHeadless, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
+import { codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
 import { aliveTrackedSessionIds, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
 
@@ -101,6 +101,24 @@ test('codex exec を、人が向き合っていないセッションとして見
   assert.equal(isHeadless(null), false)
 })
 
+test('/review の手番を、会話記録の 1 行目で見分ける', () => {
+  assert.equal(isReview(transcript(meta({ subagent: 'review' }))), true)
+  assert.equal(isReview(transcript(meta('cli'))), false)
+  assert.equal(isReview(transcript(meta({ subagent: { thread_spawn: {} } }))), false)
+  assert.equal(isReview(null), false)
+})
+
+test('/review の結果は、全体の評価と指摘の題だけを本文にする', () => {
+  const output = { findings: [{ title: '[P1] 足し算に戻す', body: '長い説明' }, { title: '[P2] 名前を直す' }], overall_explanation: '足し算が壊れています。' }
+  assert.equal(reviewMessage(JSON.stringify(output)), '足し算が壊れています。\n- [P1] 足し算に戻す\n- [P2] 名前を直す')
+  assert.equal(reviewMessage(JSON.stringify({ findings: [], overall_explanation: '問題ありません。' })), '問題ありません。')
+  // 決まった形でない返事は、そのまま出す
+  assert.equal(reviewMessage('問題ありません。'), '問題ありません。')
+  assert.equal(reviewMessage('{"other":1}'), '{"other":1}')
+  assert.equal(reviewMessage('null'), 'null')
+  assert.equal(reviewMessage(null), null)
+})
+
 test('フックを起動したエージェントのプロセスを、親をたどって探す', () => {
   const tree = {
     30: { ppid: 20, procStart: 'x', command: 'sh' },
@@ -186,7 +204,9 @@ async function setup(t) {
   writeFileSync(launcher, `import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 for (const input of JSON.parse(readFileSync(0, 'utf8'))) {
-  const r = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(HOOK)}, 'codex'], { input: JSON.stringify(input) })
+  // \`notify\` は、標準入力ではなく、最後の引数で受け取る
+  const [args, stdin] = input.type ? [[JSON.stringify(input)], ''] : [[], JSON.stringify(input)]
+  const r = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(HOOK)}, 'codex', ...args], { input: stdin })
   if (r.status !== 0 || r.stdout.length) process.exit(1)
 }
 `)
@@ -236,6 +256,92 @@ test('本体とサブエージェントが同時に待っているときは、�
   await run([{ ...bash, hook_event_name: 'PostToolUse', agent_id: 'a' }])
   assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'wait', 'resume'])
   assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')))
+})
+
+// Codex 0.180.0 の `/review` の入力から取った形。フックの session_id は元のセッション、会話記録と `notify` の thread-id は
+// レビュー用の子スレッドのもの。turn_id と turn-id は一致する
+function review(turn = 'r1') {
+  const transcript_path = join(tmp, 'review.jsonl')
+  const started_at = Math.floor(Date.now() / 1000) - 300
+  writeFileSync(transcript_path, [meta({ subagent: 'review' }), { type: 'event_msg', payload: { type: 'task_started', turn_id: turn, started_at } }].map((e) => JSON.stringify(e)).join('\n') + '\n')
+  return {
+    prompt: { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: '/x', turn_id: turn, transcript_path },
+    done: { type: 'agent-turn-complete', 'thread-id': 'child', 'turn-id': turn, cwd: '/x', 'input-messages': ['q'], 'last-assistant-message': JSON.stringify({ findings: [], overall_explanation: '問題ありません。' }) },
+  }
+}
+
+test('/review の終わりを、notify で拾って、元のセッションの手番の終わりとして送る', async (t) => {
+  const { received, run } = await setup(t)
+  const { prompt, done } = review()
+  // 同じ手番の終わりが 2 回届いても、1 回だけ送る
+  assert.equal(await run([prompt, done, done]), 0)
+  assert.deepEqual(received.map((b) => [b.event, b.session_id, b.message]), [['prompt', 's1', null], ['stop', 's1', '問題ありません。']])
+  assert.ok(received[1].turn_seconds >= 300 && received[1].turn_seconds < 330)
+  assert.equal(received[1].cwd, '/x')
+})
+
+test('ふつうの手番と、Codex が自分で使う手番の notify では、何も送らない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const notify = (turn) => ({ type: 'agent-turn-complete', 'thread-id': 's1', 'turn-id': turn, cwd: '/x', 'last-assistant-message': 'm' })
+  assert.equal(await run([
+    { ...base, hook_event_name: 'UserPromptSubmit' },
+    notify('title'),
+    { ...base, hook_event_name: 'Stop', last_assistant_message: 'm' },
+    notify('t1'),
+    { type: 'something-new' },
+  ]), 0)
+  assert.deepEqual(received.map((b) => b.event), ['prompt', 'stop'])
+})
+
+test('/review を止めたあとや、次の入力のあと、Stop が届いたあとの notify では、何も送らない', async (t) => {
+  const { received, run } = await setup(t)
+  const { prompt, done } = review()
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't2' }
+  // Interrupt の turn_id は、レビューの入力のものと違う
+  await run([prompt, { ...base, hook_event_name: 'Interrupt' }, done])
+  await run([prompt, { ...base, hook_event_name: 'UserPromptSubmit' }, done])
+  await run([prompt, { ...prompt, hook_event_name: 'Stop', last_assistant_message: 'm' }, done])
+  await run([prompt, { ...base, hook_event_name: 'SessionEnd' }, done])
+  assert.deepEqual(received.map((b) => b.event), ['prompt', 'stop', 'prompt', 'prompt', 'prompt', 'stop', 'prompt', 'end'])
+})
+
+test('/review のあいだに届いた、残っているサブエージェントの確認待ちで、レビューを忘れない', async (t) => {
+  const { received, run } = await setup(t)
+  const { prompt, done } = review()
+  const sub = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1', agent_id: 'a', tool_name: 'Bash', tool_input: {} }
+  await run([prompt, { ...sub, hook_event_name: 'PermissionRequest' }, { ...sub, hook_event_name: 'PostToolUse' }, done])
+  assert.deepEqual(received.map((b) => b.event), ['prompt', 'wait', 'resume', 'stop'])
+})
+
+test('同じ /review の notify が同時に届いても 1 回だけ通し、次の /review を消さない', () => {
+  const where = { home: tmp, env: {} }
+  const [first, second] = [review('r1'), review('r2')]
+  codex.open(first.prompt, 'prompt', where)
+  const input = codex.notified(first.done, where)
+  assert.equal(input.session_id, 's1')
+  assert.equal(codex.notified(first.done, where), null)
+  // 終わりを送る前に、次の `/review` の入力のフックが動いた
+  codex.open(second.prompt, 'prompt', where)
+  codex.open(input, 'stop', where)
+  assert.equal(codex.notified(second.done, where)?.turn_id, 'r2')
+})
+
+test('ほかのセッションの入力や終わりで、/review を忘れない', () => {
+  const where = { home: tmp, env: {} }
+  const { prompt, done } = review()
+  codex.open(prompt, 'prompt', where)
+  codex.open({ session_id: 's2', transcript_path: transcript(meta()) }, 'stop', where)
+  assert.equal(codex.notified({ ...done, 'turn-id': '../r1' }, where), null)
+  assert.equal(codex.notified(done, where)?.session_id, 's1')
+})
+
+test('codex exec の中の /review は送らない', async (t) => {
+  const { received, run } = await setup(t)
+  const { prompt, done } = review()
+  writeFileSync(prompt.transcript_path, JSON.stringify(meta({ subagent: 'review' }, 'codex_exec')) + '\n')
+  await run([prompt, done])
+  assert.equal(received.length, 0)
 })
 
 test('会話記録を残さない、Codex が自分で使うセッションは送らない', async (t) => {
