@@ -6,6 +6,7 @@ Notes on what `hooks/agent-notifier-hook.mjs` does and why, for whoever changes 
 
 - Every event carries a time, and the backend applies events in that order. How the time is taken is in [Order](#order).
 - An event the backend didn't receive (no connection, a 5xx) is sent once more, then given up on. `SessionEnd` and Codex's `Interrupt`, which the agent cuts short, aren't retried.
+- The commands the script runs before sending (`ps`, `cmux`, `sqlite3`) share one time limit, five seconds from the start of the hook, or one second in those two. What isn't known by then is left out.
 - Only `https://` destinations are accepted, so the shared secret never travels in plain text. This machine itself (`http://localhost`, `http://127.0.0.1`) is the exception.
 - The session's title comes from `~/.claude/sessions/*.json`, and the workspace's from `cmux workspace list --json`.
 - A subagent's hooks (the input has `agent_id`) send only waits and their answers. A subagent being instructed, finishing or failing isn't the start or the end of the session's turn.
@@ -36,7 +37,7 @@ PostToolUse is called for every tool run. When there is no wait marker (`~/.cach
 ### Claude Code
 
 - The Notification hook doesn't say whose permission for which tool it is; in 2.1.358 the text is always `Claude needs your permission`. So PermissionRequest, which is called the moment permission is asked, only writes a marker. The Notification about six seconds later rewrites that marker as announced and sends `wait`. A permission answered before the Notification sends nothing.
-    - Which marker a Notification is about: the newest unannounced one written five or more seconds ago (markers of approved tools that are still running are there too).
+    - Which marker a Notification is about: among the unannounced ones written five or more seconds ago, the one whose age is closest to six seconds (markers of approved tools that are still running are there too).
     - PermissionRequest has no `tool_use_id`, so waits are matched by the tool's input.
 - When you deny a permission and the turn goes on, no PostToolUse arrives for the denied tool. PostToolBatch, which arrives when every tool requested together in that place has been dealt with, removes all of that place's waits.
 - MCP input requests (`elicitation_dialog`, `elicitation_url_dialog`) are removed by the Notification `elicitation_response`, which arrives on both accept and cancel.
@@ -64,7 +65,7 @@ PostToolUse is called for every tool run. When there is no wait marker (`~/.cach
 - `codex` started without arguments calls the hooks under a resident `codex app-server`. Its environment is another terminal's, so no workspace is attached (the title becomes the directory name) and the session's life isn't judged from the process.
 - `codex exec` is told apart by how it was started (`source`, `originator`), on the first line of the transcript, and isn't sent. A session whose transcript can't be read is treated as attended.
 - Sessions Codex runs for itself (suggesting inputs, for example) keep no transcript. A session whose hook input has no transcript path isn't sent.
-- Codex cuts the `Interrupt` and `SessionEnd` hooks off after three seconds at most, whatever `timeout` says. In those two the script doesn't ask cmux and sends with a two-second deadline.
+- Codex cuts the `Interrupt` and `SessionEnd` hooks off after three seconds at most, whatever `timeout` says. In those two the script doesn't ask cmux or look up the Codex process, and sends with a two-second deadline.
 - `notify` is called not only for `/review` but for ordinary turns and for the turn in which Codex titles the session. On the UserPromptSubmit of a `/review`, the turn is recorded in `~/.cache/agent-notifier/codex-reviews/<turn ID>.json`. Only when the file for `notify`'s `turn-id` exists is it deleted and sent as the end of a turn (`thread-id` is the review's child thread). The end of an ordinary turn is sent by Stop alone.
 - For a machine connected to the ChatGPT app, notifications carry a URL that opens the session in the app: `https://chatgpt.com/codex/remote/thread/<session ID>?hostId=<machine ID>`.
     - This form isn't documented. It was found among the URL definitions in the ChatGPT app for Android. Without `hostId` the app opens no further than its list of Codex sessions.

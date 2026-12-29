@@ -10,7 +10,7 @@
 import { execFileSync } from 'node:child_process'
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, fingerprint, forget, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, entriesFromEnd, findAncestor, fingerprint, forget, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, touch, trackedDir, within } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 const SESSION_ENV = 'CODEX_SESSION_ID'
@@ -140,15 +140,7 @@ export const messageFor = (input, event) => (event === 'wait' ? waitMessage(inpu
  * 手番の途中に足した入力では変わらない。
  */
 export function turnStartedAt(transcriptPath, turnId) {
-  const lines = readTail(transcriptPath)?.split('\n') ?? []
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].includes('"task_started"')) continue
-    let payload
-    try {
-      payload = JSON.parse(lines[i]).payload
-    } catch {
-      continue
-    }
+  for (const { payload } of entriesFromEnd(transcriptPath, '"task_started"')) {
     if (payload?.type !== 'task_started' || (turnId && payload.turn_id !== turnId)) continue
     return Number.isFinite(payload.started_at) ? payload.started_at * 1000 : null
   }
@@ -262,7 +254,7 @@ export function remoteHostId(env) {
       .sort((a, b) => parseInt(b.slice(6), 10) - parseInt(a.slice(6), 10))[0]
     if (!db) return null
     const sql = 'SELECT environment_id FROM remote_control_enrollments WHERE environment_id IS NOT NULL AND remote_control_enabled IS NOT 0 ORDER BY updated_at DESC LIMIT 1'
-    const id = execFileSync('sqlite3', [...SQLITE_OPTIONS, join(home, db), sql], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    const id = execFileSync('sqlite3', [...SQLITE_OPTIONS, join(home, db), sql], { encoding: 'utf8', timeout: within(2000), stdio: ['ignore', 'pipe', 'ignore'] }).trim()
     return ID.test(id) ? id : null
   } catch {
     return null
@@ -307,12 +299,17 @@ export const codex = {
     if (['prompt', 'stop', 'end'].includes(event) && !input.notified) forgetReviews(reviewsDir(home), input.session_id)
     if (event === 'prompt' && isReview(input.transcript_path)) rememberReview(reviewsDir(home), input, at)
     const dir = sessionsDir(home)
+    // すぐ打ち切られるフックでは、プロセスを調べない（終わるセッションのものは要らず、止めた手番のものは書き残してある）
+    if (event === 'end') {
+      forget(dir, input.session_id)
+      return { name: null }
+    }
+    if (codex.hurried(input) && touch(dir, input.session_id)) return { name: null }
     // 引数なしで起動した codex は、常駐の `codex app-server` にセッションを任せる。フックはその子として動くので、
     // 環境変数は、最初に常駐のプロセスを起動した端末のもの。プロセスも、セッションが終わっても生き続ける
     const process = findAncestor([codex.command])
     const daemon = process !== null && isDaemon(processArgs(process.pid))
-    if (event === 'end') forget(dir, input.session_id)
-    else remember(dir, input.session_id, daemon ? null : process)
+    remember(dir, input.session_id, daemon ? null : process)
     return { name: null, detached: daemon }
   },
   aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),

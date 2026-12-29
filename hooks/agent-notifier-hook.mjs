@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
 import { afterAnswer, afterTurn } from './decide.mjs'
-import { RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, readWaiting, stamp, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
+import { MESSAGE_LIMIT, RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, readWaiting, setDeadline, stamp, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
 import { lastTurn, recordTurn } from './turns.mjs'
 
 const home = process.env.HOME || homedir()
@@ -33,8 +33,14 @@ async function readStdin() {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-/** フックが始まってから終わるまでの長さの上限（ミリ秒）。エージェントは、登録された期限（10 秒）でフックを打ち切る */
-const BUDGET_MS = 9000
+/**
+ * フックが始まってから、送る前の調べものを終えるまで（`prepare`）と、送り終えるまで（`send`）の長さの上限（ミリ秒）。
+ * エージェントは、登録された期限（10 秒）でフックを打ち切る。`hurried` は、もっと早く（Codex は 3 秒で）打ち切られるフックの分
+ */
+const BUDGET = {
+  usual: { prepare: 5000, send: 9000, timeouts: [4000, 3000] },
+  hurried: { prepare: 1000, send: 2700, timeouts: [2000] },
+}
 
 /**
  * バックエンドへ送る。届かなかったとき（つながらない、5xx）は、`timeouts` の数だけ試す。
@@ -79,6 +85,11 @@ async function main() {
   // セッションの手番の始まりや終わりではない。本人に関係するのは、確認待ちとその答えだけ
   if (actorOf(input) !== '' && !['request', 'wait', 'resume'].includes(event)) return
 
+  // セッションの終わりと、エージェントがすぐ打ち切るフックは、間に合うように、cmux に聞かずに短い期限で送る
+  const hurried = event === 'end' || agent.hurried(input)
+  const budget = hurried ? BUDGET.hurried : BUDGET.usual
+  setDeadline(at + budget.prepare)
+
   // 確認待ちの本文は、目印に書くので先に作る。ほかの本文（会話記録を読むものがある）は、送ると決まってから作る
   let message = event === 'wait' || event === 'request' ? agent.messageFor(input, event) : null
   // 確認待ちの目印は、設定やプロセスを調べる前に書く。並んで動く、ほかの待ちの答えのフックが、この待ちを見落とさないように
@@ -89,7 +100,7 @@ async function main() {
     // 書き直せなかったら、ほかの通知のフックが先に書き直したか、答えが先に出た。ほかの待ちの通知かもしれないので、選び直す
     const find = () => (event === 'wait' ? (agent.announces?.(input, readWaiting(marker), at) ?? null) : null)
     let known = find()
-    if (!known) added = addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, 1000) : null })
+    if (!known) added = addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, MESSAGE_LIMIT) : null })
     for (let i = 0; known && !added && i < RETRIES; i++) {
       added = announceWaiting(marker, known)
       if (!added) known = find()
@@ -147,8 +158,6 @@ async function main() {
   }
   if (!next) return
 
-  // セッションの終わりと、エージェントがすぐ打ち切るフックは、間に合うように、cmux に聞かずに短い期限で送る
-  const hurried = event === 'end' || agent.hurried(input)
   const body = buildEvent(next.event, input, {
     agent,
     id: randomUUID(),
@@ -162,7 +171,7 @@ async function main() {
     // 確認待ちから待機に戻すだけのときは、完了を通知しない
     seconds: event === 'stop' ? agent.turnSeconds(input, at) : 0,
   })
-  const res = await post(url, config.AGENT_NOTIFIER_SHARED_SECRET, body, hurried ? [2000] : [4000, 3000], at + BUDGET_MS)
+  const res = await post(url, config.AGENT_NOTIFIER_SHARED_SECRET, body, budget.timeouts, at + budget.send)
   // 再開が届かなかったら、目印を戻す。次のツールの実行でもう一度送る
   if (next.restore && !res?.ok) addWaiting(marker, next.restore)
 }
