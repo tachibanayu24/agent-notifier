@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/backend-Cloudflare%20Workers-F38020" alt="Backend: Cloudflare Workers">
   <img src="https://img.shields.io/badge/hooks-Node.js%2C%20no%20dependencies-5FA04E" alt="Hooks: Node.js, no dependencies">
@@ -137,6 +138,8 @@ The app's own text (settings, channel names, the bodies of `[DOWN]` and usage no
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Each part has its own tests: `node --test "test/*.test.mjs"` in `hooks/`, `npm test` in `backend/`, and `./gradlew testDebugUnitTest` in `android/`.
 
-## Trademarks
+## License
 
-Claude, Codex and Antigravity, and their logos shown in the app, belong to their owners. This project isn't affiliated with or endorsed by them.
+[MIT](LICENSE).
+
+Claude, Codex and Antigravity, and their logos shown in the app, are trademarks of their owners and aren't covered by the license. This project isn't affiliated with or endorsed by them.
