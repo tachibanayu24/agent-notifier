@@ -45,8 +45,8 @@ function configDirs(where) {
 function rememberConfigDir(where) {
   if (!where.env.CLAUDE_CONFIG_DIR) return
   const path = join(knownDirs(where), Buffer.from(where.env.CLAUDE_CONFIG_DIR).toString('base64url'))
-  if (existsSync(path)) return
   privateDir(knownDirs(where))
+  if (existsSync(path)) return
   writeFileSync(path, '', { mode: 0o600 })
 }
 

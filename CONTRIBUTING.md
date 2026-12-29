@@ -9,7 +9,7 @@ Each part is built and tested on its own.
 | Part | Needs | Test |
 |---|---|---|
 | `hooks/` | Node.js | `node --test "test/*.test.mjs"` |
-| `backend/` | Node.js, `npm install` | `npm test` and `npm run typecheck` |
+| `backend/` | Node.js 22.19 or later, `npm install` | `npm test` and `npm run typecheck` |
 | `android/` | A JDK (Android Studio's works) and the Android SDK | `./gradlew testDebugUnitTest` and `./gradlew lintDebug` |
 
 None of the tests needs a Cloudflare account, a Firebase project or a phone: D1 is an in-memory SQLite and FCM is faked. Building and testing the app do need a `google-services.json` (a placeholder will do for the tests); see [android/README.md](android/README.md).
