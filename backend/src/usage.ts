@@ -98,7 +98,7 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
     Object.entries(alerted).filter(([, a]) => a.resets_at === null || a.resets_at > now),
   )
   const alerts: Notification[] = []
-  // 同じ枠が 2 つ届いたら、多いほう（同じなら、リセットの時刻が分かるほう）だけを見る。どちらも見ると、同じしきい値を 2 回通知する
+  // 同じ枠が 2 つ届いたら、多いほう（同じなら、リセットの時刻が後のほう）だけを見る。どちらも見ると、同じしきい値を 2 回通知する
   const windows = new Map<string, { account: UsageAccount; w: UsageWindow }>()
   for (const account of accounts) {
     for (const w of account.windows) {
@@ -106,7 +106,7 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
       if (w.resets_at !== null && w.resets_at <= now) continue
       const key = windowKey(account.name, w)
       const same = windows.get(key)
-      if (!same || w.used > same.w.used || (w.used === same.w.used && same.w.resets_at === null)) windows.set(key, { account, w })
+      if (!same || w.used > same.w.used || (w.used === same.w.used && (w.resets_at ?? 0) > (same.w.resets_at ?? 0))) windows.set(key, { account, w })
     }
   }
   for (const [key, { account, w }] of windows) {
