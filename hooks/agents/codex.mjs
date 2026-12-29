@@ -2,6 +2,7 @@
 //
 // Claude Code と違うところ。
 // - 確認待ちは、Notification ではなく PermissionRequest で届く
+//   （自動レビュアーが答えるものも届くので、会話記録を見て除く）
 // - 本人への質問には専用のフックが無いので、質問のツールが動く前の PreToolUse で拾う
 // - `/review` は、終わっても Stop を呼ばないので、設定の `notify` で拾う
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
@@ -28,11 +29,49 @@ const sessionsDir = (home) => trackedDir(home, 'codex')
 /** 終わりを待っている `/review` の手番を書き残すディレクトリ。手番 1 つを、手番の ID を名前にした 1 ファイルで置く */
 const reviewsDir = (home) => join(home, '.cache/agent-notifier/codex-reviews')
 
+/** ChatGPT のアプリのツール。レビュアーをアプリごとに変えられて、どちらに回るかが会話記録からは分からない */
+const APP_TOOL = 'mcp__codex_apps__'
+
+/** 許可を自動レビュアーに回す設定か。ほかの方針（`untrusted` など）では、レビュアーが `auto_review` でも本人に回る */
+const routesToReviewer = (settings) =>
+  settings?.approvals_reviewer === 'auto_review' && (settings.approval_policy === 'on-request' || Boolean(settings.approval_policy?.granular))
+
+/**
+ * 許可を求めるこの入力に、本人ではなく自動レビュアーが答えるか。言い切れなければ false（確認待ちとして送る）。
+ * レビュアーの種類はフックの入力に無い。設定ファイルに無いときの既定値も、起動時の引数による変更もあるので、
+ * 会話記録に Codex が書いた、有効な設定を見る。
+ * 手番の途中でレビュアーを切り替えると、セッションの設定だけが先に変わる。両方が自動レビュアーのときだけ、そうみなす。
+ * `record` は会話記録の末尾（読めなければ null）
+ */
+export function autoReviewed(input, record) {
+  if (!input.turn_id || input.tool_name?.startsWith(APP_TOOL)) return false
+  let session
+  const lines = record?.split('\n') ?? []
+  if (lines.pop() !== '') return false // 最後の行が書きかけ。新しい設定かもしれない
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"thread_settings_applied"') && !lines[i].includes('"turn_context"')) continue
+    let entry
+    try {
+      entry = JSON.parse(lines[i])
+    } catch {
+      return false // 壊れた設定。古い設定まで遡らない
+    }
+    const { type, payload } = entry
+    if (type === 'event_msg' && payload?.type === 'thread_settings_applied') session ??= payload.thread_settings ?? {}
+    else if (type === 'turn_context' && payload?.turn_id === input.turn_id) return routesToReviewer(payload) && routesToReviewer(session)
+  }
+  return false
+}
+
+/** 許可を求める入力に、自動レビュアーが答えるかどうか（`auto_reviewed`）を足す。eventFor がファイルを読まずに決められるようにする */
+export const normalize = (input) =>
+  input?.hook_event_name === 'PermissionRequest' ? { ...input, auto_reviewed: autoReviewed(input, readTail(input.transcript_path)) } : input
+
 /** フックの入力が表す出来事の名前。送らないものは null。`waiting` は lib.mjs の commonEventFor と同じ。 */
 export function eventFor(input, waiting) {
   switch (input?.hook_event_name) {
     case 'PermissionRequest':
-      return 'wait'
+      return input.auto_reviewed ? null : 'wait'
     case 'PreToolUse':
       return input.tool_name === QUESTION_TOOL || input.tool_name === ASYNC_QUESTION_TOOL ? 'wait' : null
     default:
@@ -214,6 +253,7 @@ export const codex = {
   id: 'codex',
   command: 'codex',
   sessionEnv: SESSION_ENV,
+  normalize,
   eventFor,
   waitingFor,
   messageFor,

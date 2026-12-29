@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
+import { autoReviewed, codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
 import { aliveTrackedSessionIds, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
 
@@ -54,6 +54,62 @@ test('サブエージェントは親と同じセッションの ID で届くの�
   // 親が許可を待っているあいだに、サブエージェントの同じ名前のツールが終わった
   assert.equal(of('PostToolUse', [waitingFor(permission)], { tool_name: 'Bash', agent_id: 'sub1' }), null)
   assert.equal(of('PostToolUse', [waitingFor(permission)], { tool_name: 'Bash' }), 'resume')
+})
+
+// 会話記録の形は、Codex 0.180.0 の記録から取った。`task_started` のあとに、手番の設定と、セッションの設定が並ぶ
+const turnContext = (turn_id, approvals_reviewer, approval_policy = 'on-request') => ({
+  type: 'turn_context', payload: { turn_id, approval_policy, approvals_reviewer },
+})
+const settings = (approvals_reviewer, approval_policy = 'on-request') => ({
+  type: 'event_msg', payload: { type: 'thread_settings_applied', thread_settings: { approval_policy, approvals_reviewer } },
+})
+
+/** 会話記録がこの内容のときに、許可を求める入力に自動レビュアーが答えるか */
+const reviewed = (entries, extra = {}) =>
+  autoReviewed({ hook_event_name: 'PermissionRequest', turn_id: 't1', tool_name: 'Bash', ...extra }, entries.map((e) => `${JSON.stringify(e)}\n`).join(''))
+const auto = [meta(), turnContext('t1', 'auto_review'), settings('auto_review')]
+
+test('自動レビュアーが答える許可は、確認待ちとして送らない', () => {
+  assert.equal(of('PermissionRequest', null, { auto_reviewed: true }), null)
+  assert.equal(of('PermissionRequest', null, { auto_reviewed: false }), 'wait')
+  // 本人への質問は、レビュアーに回らない
+  assert.equal(of('PreToolUse', null, { tool_name: 'request_user_input', auto_reviewed: true }), 'wait')
+})
+
+test('許可に自動レビュアーが答えるかを、会話記録にある設定で見分ける', () => {
+  assert.equal(reviewed(auto), true)
+  assert.equal(reviewed([turnContext('t1', 'auto_review', { granular: { rules: true } }), settings('auto_review')]), true)
+  assert.equal(reviewed([turnContext('t1', 'user'), settings('user')]), false)
+  // 会話の本文に設定の名前が出てきても、設定と取り違えない
+  const message = { type: 'response_item', payload: { type: 'message', content: [{ text: '"turn_context" "thread_settings_applied" "approvals_reviewer":"user"' }] } }
+  assert.equal(reviewed([...auto, message]), true)
+})
+
+test('手番の途中でレビュアーを切り替えたときは、自動レビュアーが答えるとみなさない', () => {
+  // 自動レビュアーに切り替えても、その手番の許可は本人に回る（0.180.0 で確認）
+  assert.equal(reviewed([turnContext('t1', 'user'), settings('user'), settings('auto_review')]), false)
+  assert.equal(reviewed([...auto, settings('user')]), false)
+})
+
+test('自動レビュアーが答えると言い切れない許可は、自動レビュアーが答えるとみなさない', () => {
+  // 会話記録を読めない、この手番の設定が無い、手番が分からない
+  assert.equal(autoReviewed({ turn_id: 't1', tool_name: 'Bash' }, null), false)
+  assert.equal(reviewed([turnContext('t0', 'auto_review'), settings('auto_review')]), false)
+  assert.equal(reviewed([turnContext('t1', 'auto_review')]), false)
+  assert.equal(reviewed(auto, { turn_id: undefined }), false)
+  // 最後の設定にレビュアーが書かれていない（古い設定で判定しない）
+  const applied = (payload) => ({ type: 'event_msg', payload: { type: 'thread_settings_applied', ...payload } })
+  assert.equal(reviewed([...auto, applied({ thread_settings: { approval_policy: 'untrusted' } })]), false)
+  assert.equal(reviewed([...auto, applied({})]), false)
+  // 最後の設定が、書きかけか壊れている
+  const lines = auto.map((e) => `${JSON.stringify(e)}\n`).join('')
+  assert.equal(autoReviewed({ turn_id: 't1', tool_name: 'Bash' }, `${lines}{"type":"event_msg","payload":{"type":"thread_sett`), false)
+  assert.equal(autoReviewed({ turn_id: 't1', tool_name: 'Bash' }, `${lines}{"type":"event_msg","payload":{"type":"thread_settings_applied","thr\n`), false)
+  // レビュアーに回らない許可の方針
+  assert.equal(reviewed([turnContext('t1', 'auto_review', 'untrusted'), settings('auto_review', 'untrusted')]), false)
+  // ChatGPT のアプリのツールは、アプリごとの設定で本人に回ることがある
+  assert.equal(reviewed(auto, { tool_name: 'mcp__codex_apps__calendar__create_event' }), false)
+  assert.equal(reviewed(auto, { tool_name: 'mcp__x__y' }), true)
 })
 
 test('本人への質問は、質問のツールが動く前に確認待ちとし、答えたら再開とする', () => {
@@ -530,6 +586,18 @@ test('codex exec は送らない', async (t) => {
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta('exec', 'codex_exec')) }
   assert.equal(await run([{ ...base, hook_event_name: 'SessionStart' }, { ...base, hook_event_name: 'Stop' }]), 0)
   assert.equal(received.length, 0)
+})
+
+test('自動レビュアーに回る許可では、何も送らず、確認待ちの目印も残さない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', turn_id: 't1', tool_name: 'Bash', tool_input: { command: 'touch a' } }
+  const transcript_path = transcript(...auto)
+  await run([
+    { ...base, transcript_path, hook_event_name: 'PermissionRequest' },
+    { ...base, transcript_path, hook_event_name: 'PostToolUse' },
+  ])
+  assert.equal(received.length, 0)
+  assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')), null)
 })
 
 test('Claude Code の出来事にも、動いている Codex のセッションを付ける', async (t) => {

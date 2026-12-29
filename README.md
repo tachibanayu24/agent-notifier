@@ -38,7 +38,7 @@ flowchart LR
 |---|---|---|---|---|---|
 | `start` | SessionStart（圧縮のあとの再開を除く） | 同じ | SessionStart | 待機 | なし |
 | `prompt` | UserPromptSubmit | 同じ | PreInvocation（手番の最初のモデル呼び出しの前） | 実行中 | なし |
-| `wait` | Notification（`permission_prompt`、`elicitation_dialog`、`elicitation_url_dialog`） | PermissionRequest、PreToolUse（質問のツール `request_user_input`） | PreToolUse（質問のツール `ask_question`） | 確認待ち | `✋ [WAIT] ワークスペース名` |
+| `wait` | Notification（`permission_prompt`、`elicitation_dialog`、`elicitation_url_dialog`） | PermissionRequest（自動レビュアーが答えるものを除く）、PreToolUse（質問のツール `request_user_input`） | PreToolUse（質問のツール `ask_question`） | 確認待ち | `✋ [WAIT] ワークスペース名` |
 | `resume` | PostToolUse、PostToolUseFailure（確認待ちのあとの 1 回だけ） | PostToolUse（同じ） | PostToolUse（同じ） | 実行中 | なし |
 | `stop` | Stop（サブエージェントかワークフローの完了を待つものを除く）、Interrupt（本人が止めたときは通知しない） | Stop、`/review` の完了（設定の `notify`）、Interrupt（本人が止めたときは通知しない） | Stop | 待機 | `[DONE] ワークスペース名`（下の条件を満たす手番だけ） |
 | `fail` | StopFailure（API のエラーで手番が終わった） | なし | Stop（`terminationReason` が `ERROR` か、上限に達した打ち切り） | 待機 | `⚠️ [FAIL] ワークスペース名` |
@@ -72,9 +72,14 @@ flowchart LR
 | 許可を断ったあと | 手番が終わるか、同じ名前のツールが動くまで、確認待ちのまま残る（断ったことがフックに届かない） | 同じ | 許可待ちは通知しない（下の行） |
 | サブエージェントの完了を待って止まった手番 | 完了を受けた手番が終わるまで、実行中のまま `[DONE]` を出さない | 見分けない（手番の終わりとして扱う） | 見分けない（手番の終わりとして扱う） |
 | `/review` | 出る | 設定の `notify` を足したときだけ出る。足さないと、次の入力まで実行中のまま残る（Codex が Stop のフックを呼ばない） | 無い |
-| 自動レビュアー（`approvals_reviewer = "auto_review"`） | 無い | 本人が答えなくてよい許可でも、確認待ちを通知する（フックが、レビュアーに回す前に呼ばれる） | 無い |
+| 自動レビュアー（`approvals_reviewer = "auto_review"`） | 無い | レビュアーが答える許可は通知しない。本人に回ることが事前に分からない許可も通知しない（下の説明） | 無い |
 | コマンドの許可待ち | 通知する | 通知する | 通知しない（許可を求めたことがフックに届かない。確認待ちになるのは、質問のツールだけ） |
 | 本人が止めた手番 | 待機に戻る | 待機に戻る | 次の入力まで実行中のまま残る（止めたことがフックに届かない） |
+
+Codex の自動レビュアーを使う手番では、次の 2 つが届かない。
+
+- 自動レビュアーを使っていても本人に回る許可。ルールで `prompt_user` にしたコマンドと、レビューを無効にしている種類の操作（どちらも、フックの入力と会話記録からは、レビュアーが答える許可と見分けられない）。ChatGPT のアプリのツール（`mcp__codex_apps__`）は、アプリごとに本人へ回せるので、レビュアーが答えるものも含めて通知する
+- レビュアーが続けて断ったために、Codex が打ち切った手番。本人が止めた手番と同じ形でフックに届くので、通知せずに待機に戻る
 
 ## 目立たせ方
 
