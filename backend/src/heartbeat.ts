@@ -43,13 +43,14 @@ export function downNotification(row: Pick<MachineRow, 'machine' | 'seen_at'>, n
   }
 }
 
-export function upNotification(row: Pick<MachineRow, 'machine' | 'seen_at'>, now: number): Notification {
+export function upNotification(row: Pick<MachineRow, 'machine' | 'seen_at' | 'alerted_at'>, now: number): Notification {
   return {
     kind: 'done',
     title: `[UP] ${row.machine}`,
     body: `ハートビートが ${span(now - row.seen_at)}ぶりに届きました`,
     url: '',
     session_id: tag(row.machine),
-    at: String(now),
+    // 見回りと同時に届くと、途絶えの通知のほうが後の時刻になることがある。端末が古い知らせとして捨てないようにする
+    at: String(Math.max(now, (row.alerted_at ?? 0) + 1)),
   }
 }
