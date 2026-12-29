@@ -52,6 +52,25 @@ test('送り直しても 1 台にも送れなかった通知は、次の見回�
   assert.equal(backend.sent.length, count)
 })
 
+test('見回りが重なっても、同じ通知を 2 回送らない', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1797140000000 })
+  const backend = start(t)
+  backend.fcm = () => failure(429)
+  await backend.post('/v1/events', event('wait', 1))
+  await backend.settle()
+  t.mock.timers.setTime(1797140000000 + 300_000)
+  const before = backend.sent.length
+  let answer = () => {}
+  backend.fcm = () => new Promise((resolve) => (answer = () => resolve(Response.json({}))))
+  const first = backend.cron()
+  while (backend.sent.length === before) await new Promise(setImmediate)
+  await backend.cron()
+  assert.equal(backend.sent.length, before + 1)
+  answer()
+  await first
+  assert.deepEqual(unsent(backend), [null])
+})
+
 test('送る量の制限では、すぐに送り直さず、次の見回りに任せる', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const backend = start(t)

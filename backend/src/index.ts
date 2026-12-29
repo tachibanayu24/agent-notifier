@@ -66,7 +66,7 @@ app.post('/v1/events', async (c) => {
   return c.json({ ok: true, state, applied, notified: notification !== null, pushed })
 })
 
-/** 応答のあとの送り直しが終わるまで、見回りに同じ通知を送らせない長さ */
+/** 送っている最中の通知を、（ほかの）見回りに送らせない長さ */
 const REDELIVERING_MS = 60_000
 
 /**
@@ -198,6 +198,11 @@ async function alertSilentMachines(env: Bindings): Promise<void> {
 
 /** 1 台にも送れなかったセッションの通知を送り直す。Cron Trigger から呼ばれる */
 async function resendUnsent(env: Bindings): Promise<void> {
+  /** 読んだときから変わっていなければ書き換える */
+  const replace = async (sessionId: string, from: string, to: string | null): Promise<boolean> => {
+    const written = await env.DB.prepare('UPDATE sessions SET unsent = ?1 WHERE session_id = ?2 AND unsent = ?3').bind(to, sessionId, from).run()
+    return written.meta.changes > 0
+  }
   const rows = await env.DB.prepare('SELECT session_id FROM sessions WHERE unsent IS NOT NULL').all<{ session_id: string }>()
   for (const { session_id } of rows.results ?? []) {
     // 前の通知を送っているあいだに用済みになっていたら送らないように、送る直前に読む
@@ -205,9 +210,12 @@ async function resendUnsent(env: Bindings): Promise<void> {
     if (!row?.unsent) continue
     const { data, not_before } = JSON.parse(row.unsent) as Unsent
     if (Date.now() < not_before) continue
+    // 前の見回りが長引いて重なったときに、同じ通知を 2 回送らないように、送る前に時刻を先へ動かす
+    const claimed = JSON.stringify({ data, not_before: Date.now() + REDELIVERING_MS } satisfies Unsent)
+    if (!(await replace(session_id, row.unsent, claimed))) continue
     const { sent, retry } = await push(env, { data, priority: 'high' })
-    const next = sent === 0 && retry.length > 0 ? JSON.stringify({ data, not_before: Date.now() + waitFor(retry) } satisfies Unsent) : null
-    await env.DB.prepare('UPDATE sessions SET unsent = ?1 WHERE session_id = ?2 AND unsent = ?3').bind(next, session_id, row.unsent).run()
+    const failed = sent === 0 && retry.length > 0
+    await replace(session_id, claimed, failed ? JSON.stringify({ data, not_before: Date.now() + waitFor(retry) } satisfies Unsent) : null)
   }
 }
 
