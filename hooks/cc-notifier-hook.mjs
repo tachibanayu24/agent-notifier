@@ -61,6 +61,7 @@ async function main() {
   const agent = AGENTS[process.argv[2] ?? 'claude']
   if (!agent) return
   const raw = await readStdin()
+  received = raw
   const input = agent.normalize ? agent.normalize(raw) : raw
   if (typeof input?.session_id !== 'string' || !/^[\w-]+$/.test(input.session_id)) return
   const marker = join(WAITING, input.session_id)
@@ -133,11 +134,14 @@ async function main() {
   if (restore && !res?.ok) addWaiting(marker, restore)
 }
 
+/** フックの入力。読めなかったときは null */
+let received = null
+
 main()
   .catch(() => {})
   .finally(() => {
     // 返事を待つエージェントには、送れたかどうかに関係なく、何も変えないという返事を返す
-    const reply = AGENTS[process.argv[2] ?? 'claude']?.reply
+    const reply = AGENTS[process.argv[2] ?? 'claude']?.reply?.(received)
     if (reply) process.stdout.write(reply, () => process.exit(0))
     else process.exit(0)
   })

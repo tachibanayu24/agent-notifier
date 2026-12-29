@@ -95,16 +95,28 @@ export function turnSeconds(input, now) {
   return null
 }
 
-/** 1 回の指示を実行して終わる起動（`agy -p`）のコマンドラインか。人が向き合っていない */
-export const isHeadless = (args) => /\s(-p|--print|--prompt)(\s|=|$)/.test(args)
+/**
+ * 1 回の指示を実行して終わる起動（`agy -p`）のコマンドラインか。人が向き合っていない。
+ * 指示の文は、起動のしかたを決めるオプションの後ろに来る。指示の文の中の `-p` を拾わないように、
+ * 対話の起動（`-i`）も含めて、最初に出てくるオプションで決める
+ */
+export function isHeadless(args) {
+  const first = /\s(-p|--print|--prompt|-i|--prompt-interactive)(\s|=|$)/.exec(args)
+  return first !== null && first[1] !== '-i' && first[1] !== '--prompt-interactive'
+}
+
+/**
+ * フックの返事。何も変えない。返さないと、Antigravity はフックの失敗として記録する。
+ * ツールの前のフックでは、ふつうの許可の確認に任せることを明示する（1.5.30 より前は、空の返事をツールの拒否として扱う）
+ */
+export const reply = (raw) => (raw?.hookEventName === 'PreToolUse' ? '{"decision":"allow"}' : '{}')
 
 /** エージェントの定義。項目の意味は index.mjs にある。 */
 export const agy = {
   id: 'agy',
   command: 'agy',
   sessionEnv: 'ANTIGRAVITY_CONVERSATION_ID',
-  // 何も変えないという返事。返さないと、Antigravity はフックの失敗として記録する
-  reply: '{}',
+  reply,
   normalize,
   eventFor,
   waitingFor,

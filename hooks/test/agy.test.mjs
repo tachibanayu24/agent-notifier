@@ -106,6 +106,9 @@ test('1 回の指示を実行して終わる起動を見分ける', () => {
   assert.ok(!isHeadless('agy -i 直して'))
   assert.ok(!isHeadless('agy --prompt-interactive 直して'))
   assert.ok(!isHeadless('agy --conversation=c1'))
+  // 指示の文の中のオプションを、起動のしかたとして拾わない
+  assert.ok(!isHeadless('agy -i mkdir -p foo の意味を説明して'))
+  assert.ok(isHeadless('agy -p agy -i の意味を説明して'))
 })
 
 async function setup(t) {
@@ -143,7 +146,8 @@ test('手番の始まりから終わりまでを、Antigravity の出来事と�
     raw('PreInvocation', { invocationNum: 1 }),
     raw('Stop', { terminationReason: 'NO_TOOL_CALL', fullyIdle: true }),
   ]) {
-    assert.deepEqual(await hook(input), { code: 0, out: '{}' })
+    // ツールの前のフックでは、ふつうの許可の確認に任せることを明示する
+    assert.deepEqual(await hook(input), { code: 0, out: input.hookEventName === 'PreToolUse' ? '{"decision":"allow"}' : '{}' })
   }
   assert.deepEqual(received.map((b) => [b.agent, b.session_id, b.event, b.message]), [
     ['agy', 'c1', 'start', null],
@@ -157,8 +161,9 @@ test('手番の始まりから終わりまでを、Antigravity の出来事と�
   assert.ok(existsSync(join(tmp, '.cache/cc-notifier/sessions/agy/c1.json')))
 })
 
-test('送らない入力でも、設定の無いマシンでも、返事を返す', async (t) => {
+test('送らない入力でも、設定の無いマシンでも、読めない入力でも、返事を返す', async (t) => {
   const { received, hook } = await setup(t)
+  assert.deepEqual(await hook(null), { code: 0, out: '{}' })
   assert.deepEqual(await hook(raw('PostInvocation', { invocationNum: 0 })), { code: 0, out: '{}' })
   writeFileSync(join(tmp, '.config/cc-notifier/env'), '')
   assert.deepEqual(await hook(raw('SessionStart')), { code: 0, out: '{}' })
