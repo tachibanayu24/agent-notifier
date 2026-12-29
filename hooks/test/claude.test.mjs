@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -139,6 +139,51 @@ test('通知の文面から、許可を待っているツールの名前を読�
   assert.equal(waitingFor({ message: 'Claude needs your permission to use mcp__x__y.' }).tool, 'mcp__x__y')
   assert.equal(waitingFor({ message: 'Claude is waiting for your input' }).tool, '')
   assert.deepEqual(waitingFor({ agent_id: 'sub1' }), { actor: 'sub1', tool: '' })
+})
+
+// ここから下の入力の形は、Claude Code 2.1.358 のフックの入力から取った。Notification の文面には、ツールの名前が無い
+const request = (command, agent_id) => ({
+  hook_event_name: 'PermissionRequest', session_id: 's1', cwd: '/x', tool_name: 'Bash', tool_input: { command, description: 'd' }, ...(agent_id ? { agent_id } : {}),
+})
+const ran = (command, agent_id) => ({ ...request(command, agent_id), hook_event_name: 'PostToolUse', tool_use_id: `toolu_${command}` })
+const batch = (agent_id) => ({ hook_event_name: 'PostToolBatch', session_id: 's1', cwd: '/x', tool_calls: [], ...(agent_id ? { agent_id } : {}) })
+const notice = (notification_type = 'permission_prompt', message = 'Claude needs your permission') => ({
+  hook_event_name: 'Notification', session_id: 's1', cwd: '/x', notification_type, message,
+})
+
+test('許可を求めたツールの入力まで同じツールが動いたときだけ、再開とする', () => {
+  const waiting = [waitingFor(request('touch a'))]
+  assert.equal(eventFor(request('touch a'), null), 'request')
+  assert.equal(eventFor(ran('echo ok'), waiting), null)
+  assert.equal(eventFor(ran('touch a', 'sub1'), waiting), null)
+  assert.equal(eventFor(ran('touch a'), waiting), 'resume')
+  // 質問のツールの入力には、答えが足されて届く
+  const ask = { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which?' }] } }
+  const answered = { ...ask, hook_event_name: 'PostToolUse', tool_input: { ...ask.tool_input, answers: { 'Which?': 'X' }, annotations: {} } }
+  assert.equal(eventFor(answered, [waitingFor({ ...ask, hook_event_name: 'PermissionRequest' })]), 'resume')
+})
+
+test('確認待ちの目印に、ツールの入力をそのまま書かない', () => {
+  assert.ok(!JSON.stringify(waitingFor(request('curl -H "Authorization: Bearer secret"'))).includes('secret'))
+})
+
+test('同じところのツールがまとめて片付いたら、断られたものも含めて、答えが出たとする', () => {
+  const waiting = [waitingFor(request('touch a', 'sub1'))]
+  assert.equal(eventFor(batch('sub1'), waiting), 'resume')
+  assert.equal(eventFor(batch('sub2'), waiting), null)
+  assert.equal(eventFor(batch(), waiting), null)
+  assert.equal(eventFor(batch(), null), null)
+})
+
+test('MCP の入力待ちは、その答えが返ったときだけ再開とする', () => {
+  for (const type of ['elicitation_dialog', 'elicitation_url_dialog']) {
+    const waiting = [waitingFor(notice(type, 'Claude Code needs your input'))]
+    assert.equal(eventFor(ran('echo ok'), waiting), null)
+    assert.equal(eventFor(batch(), waiting), null)
+    assert.equal(eventFor(notice('elicitation_response'), waiting), 'resume')
+  }
+  assert.equal(eventFor(notice('elicitation_response'), null), null)
+  assert.equal(eventFor(notice('elicitation_response'), [waitingFor(request('touch a'))]), null)
 })
 
 test('手番の始まりは、本人の最後の入力の時刻', () => {
@@ -588,6 +633,106 @@ test('知らないエージェントの名前で呼ばれたら、何も送ら�
   assert.deepEqual(await runHook(stop, tmp, {}, ['unknown']), { code: 0, stdout: '' })
   assert.deepEqual(await runHook(stop, tmp, {}, ['claude']), { code: 0, stdout: '' })
   assert.deepEqual(received.map((r) => r.body.agent), ['claude'])
+})
+
+/** 目印が `ms` 前に書かれたことにする（書いた時刻は、ファイルの名前にある） */
+function age(home, ms) {
+  const dir = join(home, '.cache/agent-notifier/waiting/s1')
+  for (const name of readdirSync(dir)) {
+    const [at, ...rest] = name.split('-')
+    renameSync(join(dir, name), join(dir, [Number(at) - ms, ...rest].join('-')))
+  }
+}
+
+async function hooked(t) {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const run = async (...inputs) => {
+    for (const input of inputs) assert.deepEqual(await runHook(input, tmp), { code: 0, stdout: '' })
+  }
+  return { run, events: () => received.map((r) => r.body.event), marks: () => readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')) }
+}
+
+test('通知が届く前に答えた許可では、何も送らない', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a'), ran('touch a'), request('touch b'), batch())
+  assert.deepEqual(events(), [])
+  assert.equal(marks(), null)
+})
+
+test('ほかのツールが動いても確認待ちのままにし、許可したツールが動いたら再開を送る', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a'))
+  age(tmp, 6000)
+  await run(notice(), ran('echo ok'), ran('touch a', 'sub1'), batch('sub1'))
+  assert.deepEqual(events(), ['wait'])
+  await run(ran('touch a'), batch())
+  assert.deepEqual(events(), ['wait', 'resume'])
+  assert.equal(marks(), null)
+})
+
+test('許可を断って手番が続いたら、再開を送る', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  await run(notice(), batch('sub1'))
+  assert.deepEqual(events(), ['wait', 'resume'])
+  assert.equal(marks(), null)
+})
+
+test('通知は、数秒前に求めた許可のものとみなし、承認されて動いている途中のツールと取り違えない', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  // sub1 の許可には通知の前に答えたが、ツールはまだ動いている。sub3 は求めたばかりで、通知はまだ届かない
+  await run(request('sleep 100', 'sub1'))
+  age(tmp, 60_000)
+  await run(request('touch a', 'sub2'))
+  age(tmp, 6000)
+  await run(request('touch b', 'sub3'), notice())
+  assert.deepEqual(marks().filter((w) => !w.quiet).map((w) => w.actor), ['sub2'])
+  await run(ran('touch a', 'sub2'))
+  assert.deepEqual(events(), ['wait', 'resume'])
+})
+
+test('同じ許可の通知がもう一度届いても、1 回の答えで再開を送る', async (t) => {
+  const { run, events } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  await run(notice(), notice(), ran('touch a', 'sub1'))
+  assert.deepEqual(events(), ['wait', 'wait', 'resume'])
+})
+
+test('ほかのサブエージェントの完了を受けて本体の手番が始まっても、確認待ちのままにする', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  const base = { session_id: 's1', cwd: '/x' }
+  await run(
+    notice(),
+    { ...base, hook_event_name: 'UserPromptSubmit', prompt: '<task-notification>\n<task-id>sub2</task-id>' },
+    { ...base, hook_event_name: 'Stop', background_tasks: [subagent] },
+  )
+  assert.deepEqual(events(), ['wait'])
+  await run(batch('sub1'), { ...base, hook_event_name: 'Stop', background_tasks: [] })
+  assert.deepEqual(events(), ['wait', 'resume', 'stop'])
+  assert.equal(marks(), null)
+})
+
+test('本人の入力で、本体の確認待ちは片付ける', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a'))
+  age(tmp, 6000)
+  await run(notice(), { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: '/x', prompt: 'やって' })
+  assert.deepEqual(events(), ['wait', 'prompt'])
+  assert.equal(marks(), null)
+})
+
+test('人が向き合っていないセッションの許可では、目印を残さない', async (t) => {
+  const { run, marks } = await hooked(t)
+  mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
+  writeFileSync(join(tmp, '.claude/sessions/1.json'), JSON.stringify({ sessionId: 's1', kind: 'interactive', entrypoint: 'sdk-cli', pid: process.pid }))
+  await run(request('touch a'))
+  assert.equal(marks(), null)
 })
 
 test('構文が正しい', () => {

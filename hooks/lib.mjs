@@ -1,6 +1,7 @@
 // どのエージェントにも共通の部品。エージェントごとに違うところは agents/ に置く。
 
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, join } from 'node:path'
@@ -22,7 +23,7 @@ export function commonEventFor(input, waiting) {
     case 'UserPromptSubmit':
       return 'prompt'
     case 'PostToolUse':
-      return answered(waiting, input) ? 'resume' : null
+      return answered(waiting, input).length > 0 ? 'resume' : null
     case 'Stop':
     case 'Interrupt':
       // 止められた手番では、Stop は届かない
@@ -55,25 +56,37 @@ export function backendUrl(config) {
 }
 
 /**
- * 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。無ければ -1。
+ * ツールの入力の、項目ごとのハッシュ。確認待ちの目印に書いて、動いたツールの入力と比べる。
+ * 入力には、トークンなどを含むコマンドが入っていることがあるので、そのままでは書かない
+ */
+export const fingerprint = (toolInput) =>
+  Object.fromEntries(
+    Object.entries(toolInput ?? {}).map(([key, value]) => [key, createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16)]),
+  )
+
+/**
+ * この確認待ちは、この入力のツールが動いたことで答えが出たか。
  * 待っていたツールが動いたら、本人が答えたということ。
  * 並列のツールや、ほかのサブエージェントのツールが終わっただけのときは、まだ待っている。
  * 目印に入っているのは分かったことだけで、誰が待っているか分からなければ `actor` が null、
  * どのツールか分からなければ `tool` が空文字。分からないものは比べない。
+ * ツールの入力（`input`）は、目印にある項目だけを比べる（質問のツールの入力には、答えが足されて届く）
  */
-export function answeredIndex(waiting, input) {
-  const actor = actorOf(input)
-  return (waiting ?? []).findIndex(
-    (w) => !w.untilPrompt && (w.actor === null || w.actor === actor) && (w.tool === '' || w.tool === input?.tool_name),
-  )
+function answers(input, w) {
+  if (w.untilPrompt || (w.actor !== null && w.actor !== actorOf(input))) return false
+  if (w.id && input?.tool_use_id) return w.id === input.tool_use_id
+  if (w.tool !== '' && w.tool !== input?.tool_name) return false
+  const ran = fingerprint(input?.tool_input)
+  return Object.entries(w.input ?? {}).every(([key, hash]) => ran[key] === hash)
 }
 
-export const answered = (waiting, input) => answeredIndex(waiting, input) >= 0
+/** 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。1 つのツールで答えが出るのは 1 件だけ。無ければ空 */
+export const answered = (waiting, input) => (waiting ?? []).filter((w) => answers(input, w)).slice(0, 1)
 
 /**
  * 確認待ちの目印を読む。セッションごとのディレクトリに、待ち 1 件を 1 ファイルで置く
  * （並んで動くフックが、互いの待ちを上書きしないように、作ると消すだけで表す）。無ければ null。
- * 返す要素の `file` は、その待ちのファイル名。古い順に並ぶ。
+ * 返す要素の `file` は、その待ちのファイル名、`at` は、その待ちができた時刻（ミリ秒）。古い順に並ぶ。
  */
 export function readWaiting(dir) {
   let names
@@ -81,10 +94,11 @@ export function readWaiting(dir) {
     names = readdirSync(dir)
   } catch (e) {
     // 前のバージョンのフックは、1 つのファイルに書いていた。何を待っているか分からない確認待ちとして扱う
-    return e.code === 'ENOTDIR' ? [{ actor: null, tool: '', message: null, file: null }] : null
+    return e.code === 'ENOTDIR' ? [{ actor: null, tool: '', message: null, file: null, at: 0 }] : null
   }
   const waiting = []
   for (const file of names.filter((name) => name.endsWith('.json')).sort()) {
+    const at = Number(file.split('-')[0])
     let text
     try {
       text = readFileSync(join(dir, file), 'utf8')
@@ -92,16 +106,18 @@ export function readWaiting(dir) {
       continue // ほかのフックが消した
     }
     try {
-      const { actor, tool, message, untilPrompt } = JSON.parse(text)
+      const entry = JSON.parse(text)
+      const { actor, tool, message } = entry
       waiting.push({
+        ...entry,
         actor: typeof actor === 'string' ? actor : null,
         tool: typeof tool === 'string' ? tool : '',
         message: typeof message === 'string' ? message : null,
-        untilPrompt: untilPrompt === true,
         file,
+        at,
       })
     } catch {
-      waiting.push({ actor: null, tool: '', message: null, file })
+      waiting.push({ actor: null, tool: '', message: null, file, at })
     }
   }
   return waiting.length > 0 ? waiting : null
@@ -110,9 +126,14 @@ export function readWaiting(dir) {
 /**
  * 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする。
  * `message` は通知の本文。ほかの待ちに先に答えが出たときに、残った待ちの本文で通知を出し直すのに使う。
- * `untilPrompt` は、ツールが終わっても手番が終わっても答えが出ておらず、本人の次の入力まで待ちが続くもの
+ * ほかの項目は、分かるものだけを書く。
+ *   input        ツールの入力（fingerprint）
+ *   id           ツールの実行の ID（tool_use_id）
+ *   untilPrompt  ツールが終わっても手番が終わっても答えが出ておらず、本人の次の入力まで待ちが続く
+ *   quiet        許可を求めただけで、本人にはまだ知らせていない
+ * エージェントの定義が足した項目も、そのまま残る
  */
-export function addWaiting(dir, { actor, tool, message = null, untilPrompt = false }) {
+export function addWaiting(dir, { file: _file, at: _at, ...entry }) {
   try {
     mkdirSync(dir, { recursive: true })
   } catch {
@@ -122,7 +143,7 @@ export function addWaiting(dir, { actor, tool, message = null, untilPrompt = fal
   }
   const path = join(dir, `${Date.now()}-${process.pid}.json`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.tmp`, JSON.stringify({ actor, tool, message, ...(untilPrompt ? { untilPrompt } : {}) }))
+  writeFileSync(`${path}.tmp`, JSON.stringify({ message: null, ...entry }))
   renameSync(`${path}.tmp`, path)
   return path
 }
@@ -137,42 +158,50 @@ export function dropWaiting(dir, path) {
   }
 }
 
+/** 目印のファイルを消す。ほかのフックが先に消していたら false */
+function claim(dir, { file }) {
+  try {
+    // 前のバージョンのフックが書いた目印は、ファイルが 1 つだけ
+    unlinkSync(file === null ? dir : join(dir, file))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
- * この入力のツールが動いたことで答えが出た確認待ちを、1 件外して返す。外せるものが無ければ null。
+ * この入力で答えが出た確認待ちを外して、外したものを返す。外せるものが無ければ空。
  * 並んで動くフックが同じ待ちを選んだときは、消せたほうだけがその待ちを取り、もう一方は次の候補を取る
  * （同じところが同じツールで 2 件待っていて、2 件の答えが同時に出たときに、1 件が残らないように）。
+ * `find` は、待ちの一覧と入力から、答えが出たものを選ぶ
  */
-export function takeWaiting(dir, waiting, input) {
-  const rest = [...(waiting ?? [])]
-  for (let i = answeredIndex(rest, input); i >= 0; i = answeredIndex(rest, input)) {
-    const [entry] = rest.splice(i, 1)
+export function takeWaiting(dir, waiting, input, find = answered) {
+  let rest = waiting ?? []
+  for (let found = find(rest, input); found.length > 0; found = find(rest, input)) {
+    const taken = found.filter((w) => claim(dir, w))
+    rest = rest.filter((w) => !found.includes(w))
+    if (taken.length === 0) continue
     try {
-      // 前のバージョンのフックが書いた目印は、ファイルが 1 つだけ
-      unlinkSync(entry.file === null ? dir : join(dir, entry.file))
+      rmdirSync(dir)
     } catch {
-      continue // ほかのフックが先に取った
+      // ほかの待ちが残っている（前のバージョンの目印なら、もう無い）
     }
-    try {
-      if (entry.file !== null) rmdirSync(dir)
-    } catch {
-      // ほかの待ちが残っている
-    }
-    return entry
+    return taken
   }
-  return null
+  return []
 }
+
+/** まだ知らせていない待ちを、知らせたものとして書き直し、そのファイルを返す。答えが先に出ていたら null */
+export const announceWaiting = (dir, entry, message) => (claim(dir, entry) ? addWaiting(dir, { ...entry, message, quiet: undefined }) : null)
 
 export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
 
-/**
- * 手番が終わったときに、確認待ちを片付ける。本人の次の入力まで続く待ち（`untilPrompt`）は残して、古い順に返す。
- * 返す要素の `at` は、その待ちができた時刻（ミリ秒）。
- */
-export function clearWaitingAtStop(dir, waiting) {
-  const kept = (waiting ?? []).filter((w) => w.untilPrompt && w.file !== null)
+/** 確認待ちを、`keeps` が true を返すものだけを残して片付ける。残したものを古い順に返す */
+export function clearWaitingExcept(dir, waiting, keeps) {
+  const kept = (waiting ?? []).filter((w) => w.file !== null && keeps(w))
   if (kept.length === 0) clearWaiting(dir)
   else for (const w of waiting) if (!kept.includes(w)) rmSync(join(dir, w.file), { force: true })
-  return kept.map((w) => ({ ...w, at: Number(w.file.split('-')[0]) }))
+  return kept
 }
 
 /** 会話記録の末尾。読めなければ null。 */
@@ -249,12 +278,13 @@ export const trackedDir = (home, agentId) => join(home, '.cache/agent-notifier/s
 /**
  * 動いているセッションとして書き残す。`found` は、エージェントのプロセス（`{pid, procStart}`）。
  * プロセスが分からなかったときも、分からないセッションがあることを書き残す。
+ * `extra` は、エージェントの定義が一緒に残す項目
  */
-export function remember(dir, sessionId, found) {
+export function remember(dir, sessionId, found, extra = {}) {
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `${sessionId}.json`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
+  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null, ...extra }))
   renameSync(`${path}.${process.pid}`, path)
 }
 

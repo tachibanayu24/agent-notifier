@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { actorOf, addWaiting, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingAtStop, clip, loadConfig, readWaiting, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
+import { actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, readWaiting, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -25,6 +25,9 @@ async function readStdin() {
   for await (const chunk of process.stdin) chunks.push(chunk)
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
+
+/** 本人に知らせた確認待ちか。許可を求めただけで、まだ知らせていないものは、状態にも通知にも関係しない */
+const told = (w) => !w.quiet
 
 /** 質問を出してからこの長さ（ミリ秒）のうちに終わった手番は、質問を出して終わっただけとみなす */
 const STILL_ASKING_MS = 30_000
@@ -73,7 +76,7 @@ async function main() {
   if (!event) return
   // サブエージェントのフックも、親と同じ session_id で届く。サブエージェントが指示を受けた、終わった、失敗した、は
   // セッションの手番の始まりや終わりではない。本人に関係するのは、確認待ちとその答えだけ
-  if (actorOf(input) !== '' && event !== 'wait' && event !== 'resume') return
+  if (actorOf(input) !== '' && !['request', 'wait', 'resume'].includes(event)) return
 
   // `sent` は実際に送る出来事。`restore` は、送れなかったときに戻す目印
   let sent = event
@@ -82,9 +85,17 @@ async function main() {
   let restore = null
   // 確認待ちの目印は、設定やプロセスを調べる前に書く。並んで動く、ほかの待ちの答えのフックが、
   // この待ちを見落として再開を送ると、先に始まったこのフックの確認待ちは、古い出来事として捨てられる
-  const added = event === 'wait'
-    ? addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, 1000) : null })
-    : null
+  let added = null
+  if (event === 'wait' || event === 'request') {
+    const body = typeof message === 'string' ? clip(message, 1000) : null
+    // 許可を求めた時点で書いてある待ちなら、知らせたことだけを書き直す。もう知らせた待ちの通知がまた届いたら、送るだけにする
+    const known = event === 'wait' ? (agent.announces?.(input, waiting, at) ?? null) : null
+    if (!known) added = addWaiting(marker, { ...agent.waitingFor(input), message: body })
+    else if (known.quiet) {
+      added = announceWaiting(marker, known, body)
+      if (!added) return // 答えが先に出た
+    }
+  }
   const cancel = () => added && dropWaiting(marker, added)
 
   const config = loadConfig(CONFIG)
@@ -94,29 +105,34 @@ async function main() {
   const session = agent.open(input, event, where)
   if (session === false) return cancel()
 
+  if (event === 'request') return
   if (event !== 'wait') message = agent.messageFor(input, event)
   if (event === 'wait') {
     // 目印は書いてある
   } else if (event === 'resume') {
-    const answered = takeWaiting(marker, waiting, input)
-    if (!answered) return
+    const taken = takeWaiting(marker, waiting, input, agent.answeredBy ?? answered).filter(told)
+    if (taken.length === 0) return
     // 外してから読み直す（同時に答えが出たときに、どちらのフックも送らずに終わらないように）
-    const remaining = readWaiting(marker)?.at(-1)
+    const remaining = readWaiting(marker)?.findLast(told)
     if (remaining) {
       // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
       // 通知に出ているのは、最後に届いた待ちの本文。それに答えが出たときだけ、残っている待ちの本文で出し直す
       // （先に届いたほうに答えが出たのなら、通知はもう残っている待ちのもの）
-      const shown = waiting.at(-1)
-      if (answered.file !== shown.file || !remaining.message || remaining.message === answered.message) return
+      const shown = waiting.findLast(told)
+      if (!taken.includes(shown) || !remaining.message || remaining.message === shown.message) return
       sent = 'wait'
       message = remaining.message
     } else {
-      restore = answered
+      // 答えは出ているので、次に動いたのがどのツールでも送り直す
+      restore = { actor: null, tool: '', message: taken.at(-1).message }
+      // 本体の手番が終わったあとのサブエージェントの待ちだったら、待機に戻す
+      if (session.idle) sent = 'stop'
     }
   } else if ((event === 'stop' || event === 'fail') && !stoppedByUser(input)) {
-    // 本人の次の入力まで続く確認待ち（答えを待たずに終わる質問）があるあいだは、手番が終わっても確認待ちのままにする
-    // （手番の終わりを送ると、端末が確認待ちの通知を消す）
-    const asked = clearWaitingAtStop(marker, waiting).at(-1)
+    // 本人の次の入力まで続く確認待ち（答えを待たずに終わる質問）と、サブエージェントの確認待ちがあるあいだは、
+    // 手番が終わっても確認待ちのままにする（手番の終わりを送ると、端末が確認待ちの通知を消す）
+    const keeps = (w) => w.untilPrompt || (event === 'stop' && agent.outlives?.(w, input))
+    const asked = clearWaitingExcept(marker, waiting, keeps).findLast(told)
     if (asked) {
       // 質問のすぐあとに終わった手番は、質問の通知が出たばかりなので、何も送らない。
       // 質問のあとも作業を続けてから終わった手番は、終わったことが分かるように、最後の発言を本文にして確認待ちを送り直す
@@ -124,6 +140,9 @@ async function main() {
       sent = 'wait'
       message = message || asked.message
     }
+  } else if (event === 'prompt' && agent.outlives) {
+    // サブエージェントが待っているあいだに本体の手番が始まっても、確認待ちのままにする
+    if (clearWaitingExcept(marker, waiting, (w) => agent.outlives(w, input)).some(told)) return
   } else {
     clearWaiting(marker)
   }
@@ -140,7 +159,8 @@ async function main() {
     workspace: hurried || session.detached ? null : workspaceTitle(process.env),
     alive: aliveSessionIds(where),
     message,
-    seconds: event === 'stop' ? agent.turnSeconds(input, at) : null,
+    // 確認待ちから待機に戻すだけのときは、完了を通知しない
+    seconds: event === 'stop' ? agent.turnSeconds(input, at) : 0,
   })
   const res = await post(url, config.AGENT_NOTIFIER_SHARED_SECRET, body, hurried ? [2000] : [4000, 3000], at + BUDGET_MS)
   // 再開が届かなかったら、目印を戻す。次のツールの実行でもう一度送る

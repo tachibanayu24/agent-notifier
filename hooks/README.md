@@ -16,16 +16,18 @@
     AGENT_NOTIFIER_MACHINE=MacBook
     ```
 
-2. `~/.claude/settings.json` の `hooks` に、次の 9 つを足す（パスは置いた場所に合わせる）
+2. `~/.claude/settings.json` の `hooks` に、次の 11 個を足す（パスは置いた場所に合わせる）
 
     ```json
     {
       "hooks": {
         "SessionStart":     [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
         "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
         "Notification":     [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
         "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
         "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
+        "PostToolBatch":    [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
         "Stop":             [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
         "StopFailure":      [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
         "Interrupt":        [{ "hooks": [{ "type": "command", "command": "node ~/path/to/agent-notifier/hooks/agent-notifier-hook.mjs", "timeout": 10 }] }],
@@ -86,7 +88,16 @@
 - PostToolUse はツールの実行のたびに呼ばれる。確認待ちの目印（`~/.cache/agent-notifier/waiting/<セッション ID>/`）が無ければ、設定も読まず、何も送らずに終わる
 - 確認待ちの目印は、設定やプロセスを調べる前に書く（並んで動く、ほかの待ちの答えのフックが、この待ちを見落とさないように）。送らないセッションだと分かったら取り消す
 - Codex の PermissionRequest は、許可を自動レビュアーに回す前に呼ばれ、入力にレビュアーの種類が無い。会話記録にある手番の設定（`turn_context`）とセッションの設定（`thread_settings_applied`）が、どちらも自動レビュアーのときだけ、確認待ちを送らない。手番の途中でレビュアーを切り替えたときや、会話記録を読めないときは送る。`~/.codex/config.toml` は見ない（`approvals_reviewer` を書いていなくても、0.180.0 では自動レビュアーになることがある）
-- 目印は、待ち 1 件を 1 ファイルにして、待っているサブエージェントとツールの名前を書く（並んで動くフックが、互いの待ちを上書きしないため）。同じツールが、同じところ（本体か、同じサブエージェント）で動いたら、その待ちを 1 件外す。待ちが 1 件も無くなったときだけ、再開として送る。まだ待ちが残っていて、答えが出たのが最後に届いた待ち（通知に出ている本文）なら、残っている待ちの本文で確認待ちを送り直す。再開が届かなかったら目印を戻し、次のツールの実行でもう一度送る
+- 目印は、待ち 1 件を 1 ファイルにして、待っているサブエージェント、ツールの名前、ツールの入力のハッシュ（コマンドはトークンなどを含みうるので、そのままは書かない）を書く（並んで動くフックが、互いの待ちを上書きしないため）。同じところ（本体か、同じサブエージェント）で同じツールが同じ入力で動いたら、その待ちを 1 件外す。待ちが 1 件も無くなったときだけ、再開として送る。まだ待ちが残っていて、答えが出たのが最後に届いた待ち（通知に出ている本文）なら、残っている待ちの本文で確認待ちを送り直す。再開が届かなかったら目印を戻し、次のツールの実行でもう一度送る
+- Claude Code の Notification には、誰のどのツールの許可かが入っていない（2.1.358 の文面は、いつも `Claude needs your permission`）。許可を求めた時点で呼ばれる PermissionRequest で目印だけを書き、約 6 秒後の Notification で、その目印を知らせたものに書き直して送る。通知の前に答えた許可では、何も送らない
+    - どの目印の通知かは、5 秒以上前に書いた、まだ知らせていない目印のうち、いちばん新しいものとみなす（承認されて動いている途中のツールの目印も残っているため）
+    - PermissionRequest には `tool_use_id` が無いので、ツールの入力で対応を取る
+- Claude Code で許可を断って手番が続くと、断ったツールの PostToolUse は届かない。同じところが一緒に頼んだツールがすべて片付くと届く PostToolBatch で、そこの待ちをすべて外す
+- MCP の入力待ち（`elicitation_dialog`、`elicitation_url_dialog`）は、Notification の `elicitation_response` で外す。承諾でも取り消しでも届く
+- Claude Code は、バックグラウンドのサブエージェントが終わると、`<task-notification>` で始まる UserPromptSubmit で本体の手番を始める。ほかのサブエージェントが待っていれば、確認待ちのままにする
+- Codex の PermissionRequest にも `tool_use_id` が無い。コマンドの許可では、コマンドの中身で対応を取る。ほかのツールは、許可を求めたときと動いたあとで入力が同じとは限らないので（apply_patch は末尾の改行が違う）、名前だけで見る。質問のツールは、`tool_use_id` で対応を取る
+- Codex で許可を断ったことは、次の PreToolUse からは分からない（同じところが、許可を待ちながら並行してほかのツールを動かす）
+- Codex のサブエージェントは、本体の手番が終わっても動き続ける。サブエージェントが待っていれば、本体の Stop では待ちを残す。断られて打ち切られたサブエージェントではフックが呼ばれないので、会話記録に手番の終わり（`turn_aborted`、`task_complete`）があれば残さない。サブエージェントが終わっても本体の手番は始まらないので、答えが出たら、再開ではなく、待機に戻す
 - バックエンドに届かなかった出来事（つながらない、5xx）は、もう 1 回だけ送る。それでも届かなければ、あきらめる
 - 送り先は `https://` だけ（共有シークレットを平文で流さないため）。このマシン自身（`http://localhost`、`http://127.0.0.1`）は例外
 - Codex の質問のツールには、答えを待つもの（`request_user_input`）と、質問を出してすぐ終わるもの（`request_user_input_async`）がある。後者は、ツールが終わっても手番が終わっても答えが出ていないので、本人の次の入力まで確認待ちのままにする。その手番の終わりは送らない。ただし、質問から 30 秒より後に終わった手番（答えを待たずに作業を続けた）は、最後の発言を本文にして、確認待ちを送り直す
