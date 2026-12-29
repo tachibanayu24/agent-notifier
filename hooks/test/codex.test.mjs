@@ -314,6 +314,28 @@ test('/review のあいだに届いた、残っているサブエージェント
   assert.deepEqual(received.map((b) => b.event), ['prompt', 'wait', 'resume', 'stop'])
 })
 
+test('同じ /review の notify が同時に届いても 1 回だけ通し、次の /review を消さない', () => {
+  const where = { home: tmp, env: {} }
+  const [first, second] = [review('r1'), review('r2')]
+  codex.open(first.prompt, 'prompt', where)
+  const input = codex.notified(first.done, where)
+  assert.equal(input.session_id, 's1')
+  assert.equal(codex.notified(first.done, where), null)
+  // 終わりを送る前に、次の `/review` の入力のフックが動いた
+  codex.open(second.prompt, 'prompt', where)
+  codex.open(input, 'stop', where)
+  assert.equal(codex.notified(second.done, where)?.turn_id, 'r2')
+})
+
+test('ほかのセッションの入力や終わりで、/review を忘れない', () => {
+  const where = { home: tmp, env: {} }
+  const { prompt, done } = review()
+  codex.open(prompt, 'prompt', where)
+  codex.open({ session_id: 's2', transcript_path: transcript(meta()) }, 'stop', where)
+  assert.equal(codex.notified({ ...done, 'turn-id': '../r1' }, where), null)
+  assert.equal(codex.notified(done, where)?.session_id, 's1')
+})
+
 test('codex exec の中の /review は送らない', async (t) => {
   const { received, run } = await setup(t)
   const { prompt, done } = review()

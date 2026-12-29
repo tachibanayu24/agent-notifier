@@ -7,12 +7,14 @@
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, openSync, readdirSync, readSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readSessions, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 const SESSION_ENV = 'CODEX_SESSION_ID'
+/** セッション、手番、マシンの ID に使われる文字だけか */
+const ID = /^[\w-]+$/
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'request_user_input'
 /**
@@ -23,6 +25,8 @@ const ASYNC_QUESTION_TOOL = 'request_user_input_async'
 
 /** 動いているセッションを書き残すディレクトリ */
 const sessionsDir = (home) => trackedDir(home, 'codex')
+/** 終わりを待っている `/review` の手番を書き残すディレクトリ。手番 1 つを、手番の ID を名前にした 1 ファイルで置く */
+const reviewsDir = (home) => join(home, '.cache/agent-notifier/codex-reviews')
 
 /** フックの入力が表す出来事の名前。送らないものは null。`waiting` は lib.mjs の commonEventFor と同じ。 */
 export function eventFor(input, waiting) {
@@ -121,6 +125,30 @@ export function reviewMessage(text) {
   }
 }
 
+/** 終わりを待っている `/review` の手番を書き残す。終わりを送るときに使う、フックの入力の項目だけを残す */
+function rememberReview(dir, { session_id, turn_id, transcript_path, cwd }) {
+  if (!ID.test(turn_id ?? '')) return
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, `${turn_id}.json`), JSON.stringify({ session_id, turn_id, transcript_path, cwd }))
+}
+
+/** このセッションの `/review` を、もう待たない。止めたときの Interrupt の `turn_id` は入力のものと違うので、セッションで探す */
+function forgetReviews(dir, sessionId) {
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return // まだ 1 つも書いていない
+  }
+  for (const name of names) {
+    try {
+      if (JSON.parse(readFileSync(join(dir, name), 'utf8')).session_id === sessionId) rmSync(join(dir, name), { force: true })
+    } catch {
+      // ほかのフックが消した、書きかけ
+    }
+  }
+}
+
 /**
  * 設定の `notify` で届いた手番の終わりを、Stop のフックの入力に直す。送らないものは null。
  * `notify` は、Stop が届くふつうの手番や、Codex が自分で使う手番（題を付ける、など）でも呼ばれる。
@@ -128,32 +156,20 @@ export function reviewMessage(text) {
  * `thread-id` はレビュー用の子スレッドのものなので、手番の ID で元のセッションを引く
  */
 export function notified(payload, { home }) {
-  if (payload?.type !== 'agent-turn-complete' || !payload['turn-id']) return null
-  const session = readSessions(sessionsDir(home)).sessions.find((s) => s.review?.turn_id === payload['turn-id'])
-  if (!session) return null
-  return {
-    ...session.review,
-    hook_event_name: 'Stop',
-    session_id: session.sessionId,
-    last_assistant_message: reviewMessage(payload['last-assistant-message']),
+  const turn = payload?.type === 'agent-turn-complete' ? payload['turn-id'] : null
+  if (typeof turn !== 'string' || !ID.test(turn)) return null
+  const path = join(reviewsDir(home), `${turn}.json`)
+  let review
+  try {
+    review = JSON.parse(readFileSync(path, 'utf8'))
+    // 消せたものだけが送る（同じ手番の終わりを、二重に送らない）
+    unlinkSync(path)
+  } catch {
+    return null
   }
+  return { ...review, hook_event_name: 'Stop', notified: true, last_assistant_message: reviewMessage(payload['last-assistant-message']) }
 }
 
-/**
- * セッションと一緒に書き残す、終わりを待っている `/review` の手番。無ければ空。
- * 確認待ちとその答えは、残っているサブエージェントのものがレビューのあいだにも届くので、書き残したものを保つ
- */
-function pendingReview(dir, input, event) {
-  if (event === 'prompt' && isReview(input.transcript_path)) {
-    const { turn_id, transcript_path, cwd } = input
-    return { review: { turn_id, transcript_path, cwd } }
-  }
-  if (event !== 'wait' && event !== 'resume') return {}
-  const review = readSessions(dir).sessions.find((s) => s.sessionId === input.session_id)?.review
-  return review ? { review } : {}
-}
-
-const ID = /^[\w-]+$/
 // 本人の `~/.sqliterc` で出力の形が変わらないようにする
 const SQLITE_OPTIONS = ['-readonly', '-init', '/dev/null', '-batch', '-noheader', '-list']
 
@@ -209,13 +225,16 @@ export const codex = {
   open(input, event, { home }) {
     // 会話記録を残さないセッションは、Codex が自分で使うもの（入力の候補を作る、など）。人が向き合っていない
     if (!input.transcript_path || isHeadless(input.transcript_path)) return false
+    // `notify` で届いた終わりは、自分の手番を消してある。すぐあとに始まった、次の `/review` を消さない
+    if (['prompt', 'stop', 'end'].includes(event) && !input.notified) forgetReviews(reviewsDir(home), input.session_id)
+    if (event === 'prompt' && isReview(input.transcript_path)) rememberReview(reviewsDir(home), input)
     const dir = sessionsDir(home)
     // 引数なしで起動した codex は、常駐の `codex app-server` にセッションを任せる。フックはその子として動くので、
     // 環境変数は、最初に常駐のプロセスを起動した端末のもの。プロセスも、セッションが終わっても生き続ける
     const process = findAncestor([codex.command])
     const daemon = process !== null && isDaemon(processArgs(process.pid))
     if (event === 'end') forget(dir, input.session_id)
-    else remember(dir, input.session_id, daemon ? null : process, pendingReview(dir, input, event))
+    else remember(dir, input.session_id, daemon ? null : process)
     return { name: null, detached: daemon }
   },
   aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),
