@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
-import { aliveSessionIds, backendUrl, buildEvent, clip, loadConfig, readWaiting, workspaceTitle } from '../lib.mjs'
+import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -635,11 +635,13 @@ test('知らないエージェントの名前で呼ばれたら、何も送ら�
   assert.deepEqual(received.map((r) => r.body.agent), ['claude'])
 })
 
-/** 目印が `ms` 前に書かれたことにする（書いた時刻は、ファイルの名前にある） */
+/** 目印が `ms` 前に書かれたことにする（書いた時刻は、ファイルの名前と中身にある） */
 function age(home, ms) {
   const dir = join(home, '.cache/agent-notifier/waiting/s1')
   for (const name of readdirSync(dir)) {
     const [at, ...rest] = name.split('-')
+    const entry = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+    writeFileSync(join(dir, name), JSON.stringify({ ...entry, since: entry.since - ms }))
     renameSync(join(dir, name), join(dir, [Number(at) - ms, ...rest].join('-')))
   }
 }
@@ -692,6 +694,40 @@ test('通知は、数秒前に求めた許可のものとみなし、承認さ�
   assert.deepEqual(marks().filter((w) => !w.quiet).map((w) => w.actor), ['sub2'])
   await run(ran('touch a', 'sub2'))
   assert.deepEqual(events(), ['wait', 'resume'])
+})
+
+test('再び届いた通知を、先に承認されて動いている途中のツールのものと取り違えない', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('sleep 100', 'sub1'))
+  age(tmp, 60_000)
+  await run(request('touch a', 'sub2'))
+  age(tmp, 6000)
+  await run(notice(), notice())
+  assert.deepEqual(marks().filter((w) => !w.quiet).map((w) => w.actor), ['sub2'])
+  await run(ran('touch a', 'sub2'))
+  assert.deepEqual(events(), ['wait', 'wait', 'resume'])
+})
+
+test('ほぼ同時に求めた許可は、通知が届くたびに 1 件ずつ、知らせたものにする', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a', 'sub1'), request('touch b', 'sub2'))
+  age(tmp, 6000)
+  await run(notice(), notice())
+  assert.equal(marks().filter((w) => !w.quiet).length, 2)
+  await run(ran('touch b', 'sub2'), ran('touch a', 'sub1'))
+  assert.deepEqual(events(), ['wait', 'wait', 'resume'])
+})
+
+test('知らせたことを書き直しているあいだに答えが出ても、目印を残さない', () => {
+  const dir = join(tmp, 'waiting/s1')
+  addWaiting(dir, waitingFor(request('touch a')))
+  const seen = readWaiting(dir)
+  assert.ok(announceWaiting(dir, seen[0]))
+  // 書き直す前の一覧を読んでいたフックも、書き直した目印を外す
+  const taken = takeWaiting(dir, seen, ran('touch a'))
+  assert.deepEqual(taken.map((w) => w.quiet), [false])
+  assert.equal(readWaiting(dir), null)
+  assert.equal(announceWaiting(dir, seen[0]), null)
 })
 
 test('同じ許可の通知がもう一度届いても、1 回の答えで再開を送る', async (t) => {

@@ -13,6 +13,9 @@ const ELICITATION = '(elicitation)'
 /** `permission_prompt` の通知は、許可を求めてから約 6 秒後に届く。それより少し短い長さ（ミリ秒） */
 const PROMPT_AFTER_MS = 5000
 
+/** この長さ（ミリ秒）のうちに求めた許可は、通知が求めた順に届くとは限らないものとして扱う */
+const TOGETHER_MS = 3000
+
 /** このフックを呼んだ Claude Code の、設定のディレクトリ */
 const configDir = ({ home, env }) => env.CLAUDE_CONFIG_DIR || join(home, '.claude')
 
@@ -81,13 +84,16 @@ export function waitingFor(input) {
  * この通知が知らせている、PermissionRequest で書いた待ち。分からなければ null。
  * 通知には、どの許可のものかが書かれていないので、届く時刻から選ぶ。通知の前に承認されて、まだ動いているツールの待ちも
  * 残っているので、通知が届くだけの時間がたったもののうち、いちばん新しいものにする。
- * 答えるまでのあいだに、同じ許可の通知がもう一度届くことがある。そのときは、もう知らせた待ちを返す
+ * 答えるまでのあいだに、同じ許可の通知がもう一度届くことがある。もう知らせた待ちより前に求めた許可は、
+ * 通知の前に承認されたものなので、選ばずに、もう知らせた待ちを返す
  */
 export function announces(input, waiting, now) {
   if (input.notification_type !== 'permission_prompt') return null
   const requests = (waiting ?? []).filter((w) => w.input)
   const quiet = requests.filter((w) => w.quiet)
-  return quiet.findLast((w) => now - w.at >= PROMPT_AFTER_MS) ?? requests.findLast((w) => !w.quiet) ?? quiet.at(-1) ?? null
+  const told = requests.findLast((w) => !w.quiet)
+  const due = quiet.findLast((w) => now - w.at >= PROMPT_AFTER_MS && (!told || w.at > told.since - TOGETHER_MS))
+  return due ?? told ?? quiet.at(-1) ?? null
 }
 
 /**

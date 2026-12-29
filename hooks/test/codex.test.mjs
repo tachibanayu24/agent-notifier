@@ -607,6 +607,21 @@ test('サブエージェントが待っているあいだに本体が止まっ�
   assert.deepEqual(received.map((b) => [b.event, b.turn_seconds]), [['prompt', null], ['wait', null], ['stop', 0]])
 })
 
+test('本体が止まっても、サブエージェントの確認待ちの本文を、本体の最後の発言に変えない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
+  const stop = { ...base, hook_event_name: 'Stop', last_assistant_message: '任せました' }
+  await run([subagentWait().ask])
+  const [file] = readdirSync(dir)
+  renameSync(join(dir, file), join(dir, `${Date.now() - 60_000}-1.json`))
+  await run([stop])
+  assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', '理由']])
+  // 通知に出ているのが、本体と一緒に終わった待ちなら、残っている待ちの本文で出し直す
+  await run([{ ...base, hook_event_name: 'PermissionRequest', tool_name: 'mcp__s__ask', tool_input: {} }, stop])
+  assert.deepEqual(received.slice(1).map((b) => [b.event, b.message]), [['wait', 'mcp__s__ask'], ['wait', '理由']])
+})
+
 test('本体が止まったあとに届いたサブエージェントの確認待ちも、答えが出たら待機に戻す', async (t) => {
   const { received, run } = await setup(t)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }

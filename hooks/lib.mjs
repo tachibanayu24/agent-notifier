@@ -83,10 +83,15 @@ function answers(input, w) {
 /** 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。1 つのツールで答えが出るのは 1 件だけ。無ければ空 */
 export const answered = (waiting, input) => (waiting ?? []).filter((w) => answers(input, w)).slice(0, 1)
 
+/** まだ知らせていない待ちは、ファイルの名前で表す（知らせたことを、名前を変えるだけで、ほかのフックと競合せずに書けるように） */
+const QUIET = '.quiet.json'
+const isQuiet = (file) => file.endsWith(QUIET)
+
 /**
  * 確認待ちの目印を読む。セッションごとのディレクトリに、待ち 1 件を 1 ファイルで置く
  * （並んで動くフックが、互いの待ちを上書きしないように、作ると消すだけで表す）。無ければ null。
- * 返す要素の `file` は、その待ちのファイル名、`at` は、その待ちができた時刻（ミリ秒）。古い順に並ぶ。
+ * 返す要素の `file` は、その待ちのファイル名、`at` は、その待ちができた時刻（ミリ秒）、`quiet` は、許可を求めただけで、
+ * 本人にはまだ知らせていないか。古い順に並ぶ。
  */
 export function readWaiting(dir) {
   let names
@@ -115,9 +120,10 @@ export function readWaiting(dir) {
         message: typeof message === 'string' ? message : null,
         file,
         at,
+        quiet: isQuiet(file),
       })
     } catch {
-      waiting.push({ actor: null, tool: '', message: null, file, at })
+      waiting.push({ actor: null, tool: '', message: null, file, at, quiet: isQuiet(file) })
     }
   }
   return waiting.length > 0 ? waiting : null
@@ -130,10 +136,10 @@ export function readWaiting(dir) {
  *   input        ツールの入力（fingerprint）
  *   id           ツールの実行の ID（tool_use_id）
  *   untilPrompt  ツールが終わっても手番が終わっても答えが出ておらず、本人の次の入力まで待ちが続く
- *   quiet        許可を求めただけで、本人にはまだ知らせていない
+ * `quiet` なら、まだ知らせていない待ちとして書く。`since` は、最初に書いた時刻（知らせると、ファイルの名前の時刻は変わる）。
  * エージェントの定義が足した項目も、そのまま残る
  */
-export function addWaiting(dir, { file: _file, at: _at, ...entry }) {
+export function addWaiting(dir, { quiet = false, ...entry }) {
   try {
     mkdirSync(dir, { recursive: true })
   } catch {
@@ -141,9 +147,10 @@ export function addWaiting(dir, { file: _file, at: _at, ...entry }) {
     rmSync(dir, { force: true })
     mkdirSync(dir, { recursive: true })
   }
-  const path = join(dir, `${Date.now()}-${process.pid}.json`)
+  const since = Date.now()
+  const path = join(dir, `${since}-${process.pid}${quiet ? QUIET : '.json'}`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.tmp`, JSON.stringify({ message: null, ...entry }))
+  writeFileSync(`${path}.tmp`, JSON.stringify({ message: null, ...entry, since }))
   renameSync(`${path}.tmp`, path)
   return path
 }
@@ -171,16 +178,22 @@ function claim(dir, { file }) {
 
 /**
  * この入力で答えが出た確認待ちを外して、外したものを返す。外せるものが無ければ空。
- * 並んで動くフックが同じ待ちを選んだときは、消せたほうだけがその待ちを取り、もう一方は次の候補を取る
- * （同じところが同じツールで 2 件待っていて、2 件の答えが同時に出たときに、1 件が残らないように）。
+ * 並んで動くフックが同じ待ちを選んだときは、消せたほうだけがその待ちを取り、もう一方は読み直して次の候補を取る
+ * （同じところが同じツールで 2 件待っていて、2 件の答えが同時に出たときや、知らせたことを書いている途中に
+ * 答えが出たときに、1 件が残らないように）。
  * `find` は、待ちの一覧と入力から、答えが出たものを選ぶ
  */
 export function takeWaiting(dir, waiting, input, find = answered) {
-  let rest = waiting ?? []
-  for (let found = find(rest, input); found.length > 0; found = find(rest, input)) {
+  let list = waiting
+  // 消せないファイルがあっても終わるように、回数を限る
+  for (let i = 0; i < 20; i++) {
+    const found = find(list, input)
+    if (found.length === 0) return []
     const taken = found.filter((w) => claim(dir, w))
-    rest = rest.filter((w) => !found.includes(w))
-    if (taken.length === 0) continue
+    if (taken.length === 0) {
+      list = readWaiting(dir)
+      continue
+    }
     try {
       rmdirSync(dir)
     } catch {
@@ -191,8 +204,16 @@ export function takeWaiting(dir, waiting, input, find = answered) {
   return []
 }
 
-/** まだ知らせていない待ちを、知らせたものとして書き直し、そのファイルを返す。答えが先に出ていたら null */
-export const announceWaiting = (dir, entry, message) => (claim(dir, entry) ? addWaiting(dir, { ...entry, message, quiet: undefined }) : null)
+/** まだ知らせていない待ちを、いま知らせたものにして、そのファイルを返す。答えが先に出ていたら null */
+export function announceWaiting(dir, { file }) {
+  const path = join(dir, `${Date.now()}-${process.pid}.json`)
+  try {
+    renameSync(join(dir, file), path)
+    return path
+  } catch {
+    return null
+  }
+}
 
 export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
 

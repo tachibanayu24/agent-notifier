@@ -87,12 +87,11 @@ async function main() {
   // この待ちを見落として再開を送ると、先に始まったこのフックの確認待ちは、古い出来事として捨てられる
   let added = null
   if (event === 'wait' || event === 'request') {
-    const body = typeof message === 'string' ? clip(message, 1000) : null
     // 許可を求めた時点で書いてある待ちなら、知らせたことだけを書き直す。もう知らせた待ちの通知がまた届いたら、送るだけにする
     const known = event === 'wait' ? (agent.announces?.(input, waiting, at) ?? null) : null
-    if (!known) added = addWaiting(marker, { ...agent.waitingFor(input), message: body })
+    if (!known) added = addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, 1000) : null })
     else if (known.quiet) {
-      added = announceWaiting(marker, known, body)
+      added = announceWaiting(marker, known)
       if (!added) return // 答えが先に出た
     }
   }
@@ -118,8 +117,8 @@ async function main() {
       // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
       // 通知に出ているのは、最後に届いた待ちの本文。それに答えが出たときだけ、残っている待ちの本文で出し直す
       // （先に届いたほうに答えが出たのなら、通知はもう残っている待ちのもの）
-      const shown = waiting.findLast(told)
-      if (!taken.includes(shown) || !remaining.message || remaining.message === shown.message) return
+      const last = taken.at(-1)
+      if (remaining.file > last.file || !remaining.message || remaining.message === last.message) return
       sent = 'wait'
       message = remaining.message
     } else {
@@ -133,7 +132,12 @@ async function main() {
     // 手番が終わっても確認待ちのままにする（手番の終わりを送ると、端末が確認待ちの通知を消す）
     const keeps = (w) => w.untilPrompt || (event === 'stop' && agent.outlives?.(w, input))
     const asked = clearWaitingExcept(marker, waiting, keeps).findLast(told)
-    if (asked) {
+    if (asked && !asked.untilPrompt) {
+      // サブエージェントの待ち。通知に出ているのが、いま片付けた待ちのときだけ、残っている待ちの本文で出し直す
+      if (asked === waiting.findLast(told)) return
+      sent = 'wait'
+      message = asked.message
+    } else if (asked) {
       // 質問のすぐあとに終わった手番は、質問の通知が出たばかりなので、何も送らない。
       // 質問のあとも作業を続けてから終わった手番は、終わったことが分かるように、最後の発言を本文にして確認待ちを送り直す
       if (at - asked.at < STILL_ASKING_MS) return
