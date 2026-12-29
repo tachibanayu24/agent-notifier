@@ -4,8 +4,8 @@ import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat.ts'
 import { messagesFor, type Message } from './messages.ts'
 import type { Notification } from './notification.ts'
-import { notify, push, retrySoon, type Delivery, type PushEnv } from './push.ts'
-import { applyEvent, keepUnsent, sweep, type SessionRow } from './sessions.ts'
+import { notify, push, retrySoon, waitFor, type Delivery, type PushEnv } from './push.ts'
+import { applyEvent, isLatest, keepUnsent, sweep, type SessionRow, type Unsent } from './sessions.ts'
 import { parseUsage, usageAlerts, withoutUnsent, type Alerted } from './usage.ts'
 
 type Bindings = PushEnv & { SHARED_SECRET: string }
@@ -61,15 +61,21 @@ app.post('/v1/events', async (c) => {
     const delivery = await push(c.env, message)
     if (i === 0) pushed = delivery.sent
     // フックを待たせないように、送り直しは応答を返したあとに行う
-    if (delivery.retry.length > 0) c.executionCtx.waitUntil(redeliver(c.env, message, delivery))
+    if (delivery.retry.length > 0) c.executionCtx.waitUntil(redeliver(c.env, result.id, message, delivery))
   }
   return c.json({ ok: true, state, applied, notified: notification !== null, pushed })
 })
 
-/** 一時的な失敗で送れなかった端末へ送り直す。それでも 1 台にも送れなかった通知は、見回りで送り直すために残す */
-async function redeliver(env: Bindings, message: Message, first: Delivery): Promise<void> {
-  const { sent, retry } = await retrySoon(env, message, first)
-  if (message.data.type === 'notify' && sent === 0 && retry.length > 0) await keepUnsent(env.DB, message.data)
+/**
+ * 一時的な失敗で送れなかった端末へ送り直す。それでも 1 台にも送れなかった通知は、見回りで送り直すために残す。
+ * 通知は、待つあいだに次の出来事が届いたら（確認待ちに答えが出たなど）用済みになる
+ */
+async function redeliver(env: Bindings, eventId: string, message: Message, first: Delivery): Promise<void> {
+  const { type, session_id: sessionId = '' } = message.data
+  const needed = async () => type !== 'notify' || (await isLatest(env.DB, sessionId, eventId))
+  const { sent, retry } = await retrySoon(env, message, first, needed)
+  if (type !== 'notify' || sent > 0 || retry.length === 0) return
+  await keepUnsent(env.DB, sessionId, eventId, { data: message.data, not_before: Date.now() + waitFor(retry) })
 }
 
 app.post('/v1/help', async (c) => {
@@ -182,14 +188,16 @@ async function alertSilentMachines(env: Bindings): Promise<void> {
 
 /** 1 台にも送れなかったセッションの通知を送り直す。Cron Trigger から呼ばれる */
 async function resendUnsent(env: Bindings): Promise<void> {
-  const rows = await env.DB.prepare('SELECT session_id, unsent FROM sessions WHERE unsent IS NOT NULL').all<{
-    session_id: string
-    unsent: string
-  }>()
-  for (const { session_id, unsent } of rows.results ?? []) {
-    const { sent, retry } = await push(env, { data: JSON.parse(unsent) as Record<string, string>, priority: 'high' })
-    if (sent === 0 && retry.length > 0) continue
-    await env.DB.prepare('UPDATE sessions SET unsent = NULL WHERE session_id = ?1 AND unsent = ?2').bind(session_id, unsent).run()
+  const rows = await env.DB.prepare('SELECT session_id FROM sessions WHERE unsent IS NOT NULL').all<{ session_id: string }>()
+  for (const { session_id } of rows.results ?? []) {
+    // 前の通知を送っているあいだに用済みになっていたら送らないように、送る直前に読む
+    const row = await env.DB.prepare('SELECT unsent FROM sessions WHERE session_id = ?').bind(session_id).first<{ unsent: string | null }>()
+    if (!row?.unsent) continue
+    const { data, not_before } = JSON.parse(row.unsent) as Unsent
+    if (Date.now() < not_before) continue
+    const { sent, retry } = await push(env, { data, priority: 'high' })
+    const next = sent === 0 && retry.length > 0 ? JSON.stringify({ data, not_before: Date.now() + waitFor(retry) } satisfies Unsent) : null
+    await env.DB.prepare('UPDATE sessions SET unsent = ?1 WHERE session_id = ?2 AND unsent = ?3').bind(next, session_id, row.unsent).run()
   }
 }
 

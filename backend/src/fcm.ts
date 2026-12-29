@@ -48,7 +48,9 @@ async function exchangeToken(env: { FCM_SERVICE_ACCOUNT_JSON: string }): Promise
     // 応答の本文は、送った内容を含むことがあるのでログに出さない
     throw failed(`OAuth token exchange failed: ${res.status}`, res)
   }
-  const data = (await res.json()) as { access_token: string; expires_in: number }
+  const data = await (res.json() as Promise<{ access_token: string; expires_in: number }>).catch(() => {
+    throw new FcmRetryableError('OAuth token exchange failed: unreadable response', RETRY_AFTER_MS)
+  })
   cachedToken = {
     token: data.access_token,
     expiresAt: Date.now() + (data.expires_in - 60) * 1000,
@@ -176,7 +178,8 @@ export async function sendFcm(env: FcmEnv, token: string, message: Message): Pro
     body: JSON.stringify({ message: { token, data: message.data, android: androidConfig(message) } }),
   })
   if (res.ok) return
-  const err = await res.text()
+  // 本文を読めなくても、失敗の種類は状態コードで分かる
+  const err = await res.text().catch(() => '')
   if (isPermanentlyInvalidToken(res.status, err)) {
     throw new FcmInvalidTokenError(token, res.status, err)
   }

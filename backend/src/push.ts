@@ -49,14 +49,21 @@ async function pushTo(env: PushEnv, tokens: string[], message: Message): Promise
   return delivery
 }
 
-/** 一時的な失敗で送れなかった端末へ、間を空けて 1 回だけ送り直す。長く空ける必要がある端末は `retry` に残る */
-export async function retrySoon(env: PushEnv, message: Message, first: Delivery): Promise<Delivery> {
+/**
+ * 一時的な失敗で送れなかった端末へ、間を空けて 1 回だけ送り直す。長く空ける必要がある端末は `retry` に残る。
+ * `needed` は送り直す直前に呼び、false なら、待つあいだに用済みになったものとして送らない
+ */
+export async function retrySoon(env: PushEnv, message: Message, first: Delivery, needed: () => Promise<boolean>): Promise<Delivery> {
   const soon = first.retry.filter((r) => r.afterMs <= SOON_MS)
   if (soon.length === 0) return first
-  await new Promise((resolve) => setTimeout(resolve, Math.max(...soon.map((r) => r.afterMs))))
+  await new Promise((resolve) => setTimeout(resolve, waitFor(soon)))
+  if (!(await needed())) return { sent: first.sent, retry: [] }
   const second = await pushTo(env, soon.map((r) => r.token), message)
   return { sent: first.sent + second.sent, retry: [...first.retry.filter((r) => r.afterMs > SOON_MS), ...second.retry] }
 }
+
+/** どの端末へ送り直してもよくなるまでの長さ（ミリ秒） */
+export const waitFor = (retry: Delivery['retry']): number => Math.max(0, ...retry.map((r) => r.afterMs))
 
 /** 通知として出す。寝ている端末も起こす。返り値は届けられた台数 */
 export const notify = async (env: PushEnv, notification: Notification): Promise<number> =>

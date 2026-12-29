@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { failure, ok, start } from './worker.ts'
 
 const event = (name: string, at: number, extra: object = {}) => ({ id: `${name}-${at}`, machine: 'MacBook', agent: 'claude', session_id: 's1', event: name, at, cwd: '/x/factory', message: 'm', ...extra })
-const unsent = (backend: ReturnType<typeof start>) => backend.db.query('SELECT unsent FROM sessions').map((r) => r.unsent && JSON.parse(r.unsent).title)
+const unsent = (backend: ReturnType<typeof start>) => backend.db.query('SELECT unsent FROM sessions').map((r) => r.unsent && JSON.parse(r.unsent).data.title)
 const WAIT = '✋ [WAIT] factory'
 
 test('FCM の一時的な失敗では、応答を返してから、送れなかった端末だけへ送り直す', async (t) => {
@@ -30,7 +30,7 @@ test('つながらなかったときも送り直す', async (t) => {
 })
 
 test('送り直しても 1 台にも送れなかった通知は、次の見回りで送り直す', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1797140000000 })
   const backend = start(t)
   backend.fcm = () => failure(500)
   await backend.post('/v1/events', event('wait', 1))
@@ -38,9 +38,11 @@ test('送り直しても 1 台にも送れなかった通知は、次の見回�
   assert.equal(backend.sent.length, 2)
   assert.deepEqual(unsent(backend), [WAIT])
   // まだ送れない
+  t.mock.timers.setTime(Date.now() + 300_000)
   await backend.cron()
   assert.deepEqual(unsent(backend), [WAIT])
   backend.fcm = ok
+  t.mock.timers.setTime(Date.now() + 300_000)
   await backend.cron()
   assert.deepEqual(unsent(backend), [null])
   // 同じ時刻のまま送るので、端末が順序を見分けられる
@@ -71,6 +73,53 @@ test('答えが出た確認待ちは、見回りで送り直さない', async (t
   const count = backend.sent.length
   await backend.cron()
   assert.equal(backend.sent.length, count)
+})
+
+test('送り直すのを待つあいだに答えが出た確認待ちは、送り直さない', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const backend = start(t)
+  backend.fcm = () => failure(503)
+  await backend.post('/v1/events', event('wait', 1))
+  backend.fcm = ok
+  await backend.post('/v1/events', event('resume', 2))
+  await backend.settle()
+  assert.deepEqual(backend.sent.map((m) => m.data.type), ['notify', 'sync'])
+  assert.deepEqual(unsent(backend), [null])
+})
+
+test('見回りは、FCM に指定された長さを空けてから送り直す', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1797140000000 })
+  const backend = start(t)
+  backend.fcm = () => failure(429, undefined, { 'Retry-After': '600' })
+  await backend.post('/v1/events', event('wait', 1))
+  await backend.settle()
+  t.mock.timers.setTime(1797140000000 + 300_000)
+  await backend.cron()
+  assert.equal(backend.sent.length, 1)
+  // もう一度断られたら、そこからまた空ける
+  t.mock.timers.setTime(1797140000000 + 700_000)
+  await backend.cron()
+  assert.equal(backend.sent.length, 2)
+  t.mock.timers.setTime(1797140000000 + 1_000_000)
+  await backend.cron()
+  assert.equal(backend.sent.length, 2)
+  backend.fcm = ok
+  t.mock.timers.setTime(1797140000000 + 1_400_000)
+  await backend.cron()
+  assert.equal(backend.sent.length, 3)
+  assert.deepEqual(unsent(backend), [null])
+})
+
+test('失敗の応答の本文を読めなくても、送り直す', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const backend = start(t)
+  backend.fcm = () => {
+    backend.fcm = ok
+    return new Response(new ReadableStream({ start: (c) => c.error(new Error('reset')) }), { status: 503 })
+  }
+  await backend.post('/v1/events', event('wait', 1))
+  await backend.settle()
+  assert.equal(backend.sent.length, 2)
 })
 
 test('時間を空けても送れない失敗と、端末が無いときは、送り直さない', async (t) => {

@@ -27,6 +27,8 @@ export interface SessionRow {
 const KEEP_ALIVE_EVERY_MS = 24 * 3600 * 1000
 
 export interface Applied {
+  /** 出来事の ID。送られなければ、ここで決めたもの */
+  id: string
   /** 出来事のあとの状態。セッションが終わったとき、出来事を反映しなかったときは null */
   state: State | null
   /** 出来事を反映したか。もっと新しい出来事が先に届いていたら false で、通知も出さない */
@@ -168,19 +170,28 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
             // 再開は状態だけを変える
             ...(event.event === 'resume' ? { ...current, state } : {}),
           })))
-  return { state: applied ? state : null, applied, changed, clearsNotice, ended }
+  return { id, state: applied ? state : null, applied, changed, clearsNotice, ended }
 }
 
-/**
- * 1 台にも送れなかった通知を、見回りで送り直すために残す。
- * `data` は FCM の data。そのあとに別の出来事を反映していたら、用済みなので残さない
- */
-export const keepUnsent = (db: Database, data: Record<string, string>): Promise<unknown> =>
+/** 1 台にも送れなかった通知。`sessions.unsent` に JSON で残す */
+export interface Unsent {
+  /** FCM の data */
+  data: Record<string, string>
+  /** これより前には送り直さない時刻（ミリ秒） */
+  not_before: number
+}
+
+/** 1 台にも送れなかった通知を、見回りで送り直すために残す。そのあとに別の出来事を反映していたら、用済みなので残さない */
+export const keepUnsent = (db: Database, sessionId: string, eventId: string, unsent: Unsent): Promise<unknown> =>
   db.batch([
-    db
-      .prepare('UPDATE sessions SET unsent = ?1 WHERE session_id = ?2 AND event_at = ?3')
-      .bind(JSON.stringify(data), data.session_id, Number(data.at)),
+    db.prepare('UPDATE sessions SET unsent = ?1 WHERE session_id = ?2 AND event_id = ?3').bind(JSON.stringify(unsent), sessionId, eventId),
   ])
+
+/** そのセッションに最後に反映した出来事か */
+export async function isLatest(db: Database, sessionId: string, eventId: string): Promise<boolean> {
+  const [found] = await db.batch([db.prepare('SELECT 1 FROM sessions WHERE session_id = ? AND event_id = ?').bind(sessionId, eventId)])
+  return (found?.results ?? []).length > 0
+}
 
 /** 行の無いセッションの記録を残す長さ。出来事が遅れて届くのは、長くても送信の期限（数秒）のあいだ */
 const ABSENT_FOR_MS = 24 * 3600 * 1000
