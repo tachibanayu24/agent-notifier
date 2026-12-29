@@ -80,6 +80,7 @@ async function main() {
 
   // `sent` は実際に送る出来事。`restore` は、送れなかったときに戻す目印
   let sent = event
+  let sentAt = at
   // 確認待ちの本文は、目印に書くので先に作る。ほかの本文（会話記録を読むものがある）は、送ると決まってから作る
   let message = event === 'wait' || event === 'request' ? agent.messageFor(input, event) : null
   let restore = null
@@ -147,6 +148,9 @@ async function main() {
       if (asked === waiting.findLast(told)) return
       sent = 'wait'
       message = asked.message
+    } else if (waiting?.some((w) => told(w) && keeps(w))) {
+      // 続いているはずの待ちに、並んで動くフックで答えが出た。そのフックが本体の停止を知らずに送った再開より、後に起きたことにする
+      sentAt = Date.now()
     }
   } else {
     clearWaiting(marker)
@@ -157,7 +161,7 @@ async function main() {
   const body = buildEvent(sent, input, {
     agent,
     id: randomUUID(),
-    at,
+    at: sentAt,
     env: process.env,
     config,
     name: session.name,

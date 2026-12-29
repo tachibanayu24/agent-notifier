@@ -89,6 +89,9 @@ export function answered(waiting, input) {
   return [...all.filter((w) => !w.resend && answers(input, w)).slice(0, 1), ...all.filter((w) => w.resend)]
 }
 
+/** ほかのフックと競合したときに、やり直す回数の上限（消せない、書き直せないファイルがあっても終わるように） */
+export const RETRIES = 20
+
 /** まだ知らせていない待ちは、ファイルの名前で表す（知らせたことを、名前を変えるだけで、ほかのフックと競合せずに書けるように） */
 const QUIET = '.quiet.json'
 const isQuiet = (file) => file.endsWith(QUIET)
@@ -99,7 +102,7 @@ const isQuiet = (file) => file.endsWith(QUIET)
  * 返す要素の `file` は、その待ちのファイル名、`at` は、その待ちができた時刻（ミリ秒）、`quiet` は、許可を求めただけで、
  * 本人にはまだ知らせていないか。古い順に並ぶ。
  */
-export function readWaiting(dir) {
+export function readWaiting(dir, retries = RETRIES) {
   let names
   try {
     names = readdirSync(dir)
@@ -114,7 +117,9 @@ export function readWaiting(dir) {
     try {
       text = readFileSync(join(dir, file), 'utf8')
     } catch {
-      continue // ほかのフックが消した
+      // ほかのフックが消したか、知らせたものにして名前を変えた。変えた名前は、読んだ一覧に無い
+      if (retries > 0) return readWaiting(dir, retries - 1)
+      continue
     }
     try {
       const entry = JSON.parse(text)
@@ -176,9 +181,6 @@ function removeIfEmpty(dir) {
   }
 }
 
-/** ほかのフックと競合したときに、やり直す回数の上限（消せない、書き直せないファイルがあっても終わるように） */
-export const RETRIES = 20
-
 /** 目印のファイルを消す。ほかのフックが先に消していたら false */
 function claim(dir, { file }) {
   try {
@@ -204,7 +206,8 @@ export function takeWaiting(dir, waiting, input, find = answered) {
     const found = find(list, input)
     const claimed = found.filter((w) => claim(dir, w))
     taken.push(...claimed)
-    if (claimed.length === found.length) break
+    // 送れなかった再開の目印（`resend`）は、ほかのフックが取ったのなら、やり直さなくてよい
+    if (found.every((w) => w.resend || claimed.includes(w))) break
     list = readWaiting(dir)
   }
   removeIfEmpty(dir)

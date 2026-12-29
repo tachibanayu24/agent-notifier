@@ -658,6 +658,35 @@ test('サブエージェントのフックは、本体の手番が止まって�
   assert.deepEqual(files, [])
 })
 
+test('本体が止まるのと並んで答えが出ても、最後は待機に戻る', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  const { ask, ran } = subagentWait()
+  await run([ask])
+  // Stop のフックが、待ちの一覧を読んでから、止まったことを書き残すまでのあいだを長くする
+  const bin = join(tmp, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'ps'), '#!/bin/sh\nsleep 1.5\n', { mode: 0o755 })
+  const stop = run([{ ...base, hook_event_name: 'Stop' }], { PATH: `${bin}:/usr/bin:/bin` })
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  await run([ran])
+  await stop
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'resume', 'stop'])
+  // バックエンドは、起きた時刻の順に反映する
+  assert.ok(received[2].at > received[1].at)
+})
+
+test('1 つの答えで、同じツールの待ちを 2 件外さない', () => {
+  const dir = join(tmp, 'waiting/s1')
+  mkdirSync(dir, { recursive: true })
+  const entry = { actor: '', tool: 'Bash' }
+  for (const [name, value] of [['1-1.json', { actor: null, tool: '', resend: true }], ['2-1.json', entry], ['3-1.json', entry]]) writeFileSync(join(dir, name), JSON.stringify(value))
+  const seen = readWaiting(dir)
+  rmSync(join(dir, '1-1.json')) // 並んで動くフックが、送れなかった再開の目印を先に取った
+  assert.deepEqual(takeWaiting(dir, seen, { tool_name: 'Bash' }).map((w) => w.file), ['2-1.json'])
+  assert.deepEqual(readWaiting(dir).map((w) => w.file), ['3-1.json'])
+})
+
 test('一覧を読んだあとに答えが出た待ちは、残したものとして扱わない', () => {
   // 本体の Stop と、サブエージェントの答えが並んで動いたときに、どちらも送らずに終わらないように
   const dir = join(tmp, 'waiting/s1')
