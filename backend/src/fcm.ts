@@ -1,3 +1,5 @@
+import type { Message } from './messages.ts'
+
 interface ServiceAccount {
   client_email: string
   private_key: string
@@ -34,7 +36,7 @@ async function exchangeToken(env: { FCM_SERVICE_ACCOUNT_JSON: string }): Promise
   const signature = await signRS256(signingInput, sa.private_key)
   const jwt = `${signingInput}.${signature}`
 
-  const res = await fetch('https://oauth2.googleapis.com/token', {
+  const res = await request('OAuth token exchange', 'https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -44,9 +46,11 @@ async function exchangeToken(env: { FCM_SERVICE_ACCOUNT_JSON: string }): Promise
   })
   if (!res.ok) {
     // 応答の本文は、送った内容を含むことがあるのでログに出さない
-    throw new Error(`OAuth token exchange failed: ${res.status}`)
+    throw failed(`OAuth token exchange failed: ${res.status}`, res)
   }
-  const data = (await res.json()) as { access_token: string; expires_in: number }
+  const data = await (res.json() as Promise<{ access_token: string; expires_in: number }>).catch(() => {
+    throw new FcmRetryableError('OAuth token exchange failed: unreadable response', RETRY_AFTER_MS)
+  })
   cachedToken = {
     token: data.access_token,
     expiresAt: Date.now() + (data.expires_in - 60) * 1000,
@@ -92,9 +96,28 @@ function base64ToBytes(s: string): Uint8Array {
   return bytes
 }
 
-export interface FcmMessage {
-  token: string
-  data: Record<string, string>
+/** 失敗してから送り直すまでに空ける長さ（ミリ秒）。FCM は、10 秒以上、429 では Retry-After が無ければ 60 秒以上空けるように求めている */
+const RETRY_AFTER_MS = 10_000
+const RETRY_AFTER_LIMITED_MS = 60_000
+/** 応答を待つ長さ（ミリ秒）。FCM は 10 秒以上にするように求めている */
+const TIMEOUT_MS = 10_000
+
+/** 時間を空ければ送れるかもしれない失敗（429、5xx、つながらない） */
+export class FcmRetryableError extends Error {
+  /** 送り直すまでに空ける長さ（ミリ秒） */
+  readonly afterMs: number
+
+  constructor(message: string, afterMs: number) {
+    super(message)
+    this.afterMs = afterMs
+  }
+}
+
+/** 送り直すまでに空ける長さ。`header` は Retry-After（秒数か日時） */
+export function retryAfterMs(status: number, header: string | null, now: number): number {
+  const asked = header === null || header.trim() === '' ? NaN : /^\d+$/.test(header.trim()) ? Number(header) * 1000 : Date.parse(header) - now
+  if (Number.isNaN(asked)) return status === 429 ? RETRY_AFTER_LIMITED_MS : RETRY_AFTER_MS
+  return Math.max(asked, RETRY_AFTER_MS)
 }
 
 /** FCM が、トークンはもう使えないと答えたときに投げる。呼び出し側は、そのトークンを端末の一覧から消す。 */
@@ -142,25 +165,47 @@ function errorStatus(errBody: string): string {
 }
 
 export type FcmEnv = { FCM_SERVICE_ACCOUNT_JSON: string; FCM_PROJECT_ID: string }
-export type FcmPriority = 'high' | 'normal'
 
-export async function sendFcm(env: FcmEnv, message: FcmMessage, priority: FcmPriority): Promise<void> {
+export async function sendFcm(env: FcmEnv, token: string, message: Message): Promise<void> {
   const accessToken = await getAccessToken(env)
   const url = `https://fcm.googleapis.com/v1/projects/${env.FCM_PROJECT_ID}/messages:send`
-  const res = await fetch(url, {
+  const res = await request('FCM send', url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     },
-    // data だけのメッセージは、通常の優先度だと Doze 中にまとめて遅れて届く。
-    // 通知として出すものは high にして、端末を起こしてすぐ届ける。
-    body: JSON.stringify({ message: { ...message, android: { priority } } }),
+    body: JSON.stringify({ message: { token, data: message.data, android: androidConfig(message) } }),
   })
   if (res.ok) return
-  const err = await res.text()
+  // 本文を読めなくても、失敗の種類は状態コードで分かる
+  const err = await res.text().catch(() => '')
   if (isPermanentlyInvalidToken(res.status, err)) {
-    throw new FcmInvalidTokenError(message.token, res.status, err)
+    throw new FcmInvalidTokenError(token, res.status, err)
   }
-  throw new Error(`FCM send failed: ${res.status} ${errorStatus(err)}`)
+  throw failed(`FCM send failed: ${res.status} ${errorStatus(err)}`, res)
+}
+
+/** まとめてよい知らせを、FCM が端末へ届けるのを諦めるまでの長さ。ウィジェットは 15 分ごとにも一覧を取り直す */
+const COLLAPSIBLE_TTL = '900s'
+
+function androidConfig({ priority, collapsible }: Message): Record<string, string> {
+  // data だけのメッセージは、通常の優先度だと Doze 中にまとめて遅れて届く。
+  // 通知として出すものは high にして、端末を起こしてすぐ届ける。
+  return { priority, ...(collapsible ? { collapse_key: 'sync', ttl: COLLAPSIBLE_TTL } : {}) }
+}
+
+/** つながらなかったときも、一時的な失敗として投げる */
+async function request(what: string, url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) })
+  } catch (e) {
+    throw new FcmRetryableError(`${what} failed: ${e instanceof Error ? e.name : 'unknown'}`, RETRY_AFTER_MS)
+  }
+}
+
+/** 失敗の応答を例外に直す。429 と 5xx は、空ける長さを付けて、送り直せるものとする */
+function failed(message: string, res: Response): Error {
+  if (res.status !== 429 && res.status < 500) return new Error(message)
+  return new FcmRetryableError(message, retryAfterMs(res.status, res.headers.get('Retry-After'), Date.now()))
 }

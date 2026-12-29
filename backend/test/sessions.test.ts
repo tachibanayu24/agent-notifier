@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { HookEvent } from '../src/events.ts'
-import { applyEvent, sweep, type Database } from '../src/sessions.ts'
+import { applyEvent, isLatest, keepUnsent, sweep, type Applied, type Database } from '../src/sessions.ts'
 import { memoryDatabase } from './database.ts'
 
 /** セッションの行をまとめて読める、メモリ上の D1 */
@@ -16,16 +16,17 @@ const event = (session_id: string, name: HookEvent['event'], at: number, extra: 
 })
 /** 送り直しのテストのために、ID を付けた出来事 */
 const withId = (id: string, e: HookEvent): HookEvent => ({ ...e, id })
+const withoutId = ({ id: _, ...rest }: Applied) => rest
 const states = (db: ReturnType<typeof database>) => Object.fromEntries(db.rows().map((r) => [r.session_id, r.state]))
 
 test('出来事で、セッションの行を作り、状態を変え、終わったら消す', async () => {
   const db = database()
-  assert.deepEqual(await applyEvent(db, event('a', 'start', 1), 100), { state: 'idle', applied: true, changed: true, ended: [] })
+  assert.deepEqual(withoutId(await applyEvent(db, event('a', 'start', 1), 100)), { state: 'idle', applied: true, changed: true, clearsNotice: false, ended: [] })
   assert.equal((await applyEvent(db, event('a', 'prompt', 2), 100)).state, 'working')
   assert.equal((await applyEvent(db, event('a', 'wait', 3), 100)).state, 'waiting')
   assert.equal((await applyEvent(db, event('a', 'resume', 4), 100)).state, 'working')
   assert.deepEqual(db.rows(), [{ session_id: 'a', state: 'working', agent: 'claude', workspace: 'W' }])
-  assert.deepEqual(await applyEvent(db, event('a', 'end', 5), 100), { state: null, applied: true, changed: true, ended: ['a'] })
+  assert.deepEqual(withoutId(await applyEvent(db, event('a', 'end', 5), 100)), { state: null, applied: true, changed: true, clearsNotice: false, ended: ['a'] })
   assert.deepEqual(db.rows(), [])
 })
 
@@ -42,7 +43,7 @@ test('遅れて届いた古い出来事は反映しない', async () => {
   await applyEvent(db, event('a', 'prompt', 10), 100)
   // 確認待ち（cmux に聞いていて遅れた）より先に、承認のあとの再開が届いた
   assert.equal((await applyEvent(db, event('a', 'resume', 30), 100)).applied, true)
-  assert.deepEqual(await applyEvent(db, event('a', 'wait', 20), 100), { state: null, applied: false, changed: false, ended: [] })
+  assert.deepEqual(withoutId(await applyEvent(db, event('a', 'wait', 20), 100)), { state: null, applied: false, changed: false, clearsNotice: false, ended: [] })
   assert.deepEqual(states(db), { a: 'working' })
 })
 
@@ -92,7 +93,7 @@ test('送り直された同じ出来事は、反映しない', async () => {
   const db = database()
   await applyEvent(db, event('a', 'prompt', 1), 100)
   assert.equal((await applyEvent(db, event('a', 'wait', 2), 100)).applied, true)
-  assert.deepEqual(await applyEvent(db, event('a', 'wait', 2), 100), { state: null, applied: false, changed: false, ended: [] })
+  assert.deepEqual(withoutId(await applyEvent(db, event('a', 'wait', 2), 100)), { state: null, applied: false, changed: false, clearsNotice: false, ended: [] })
   assert.deepEqual(states(db), { a: 'waiting' })
   // 終わりの送り直しも同じ
   assert.equal((await applyEvent(db, event('a', 'end', 3), 100)).applied, true)
@@ -102,7 +103,7 @@ test('送り直された同じ出来事は、反映しない', async () => {
 test('ID の付いた出来事は、ID が同じときだけ送り直しとみなす', async () => {
   const db = database()
   assert.equal((await applyEvent(db, withId('e1', event('a', 'wait', 2)), 100)).applied, true)
-  assert.deepEqual(await applyEvent(db, withId('e1', event('a', 'wait', 2)), 200), { state: null, applied: false, changed: false, ended: [] })
+  assert.deepEqual(withoutId(await applyEvent(db, withId('e1', event('a', 'wait', 2)), 200)), { state: null, applied: false, changed: false, clearsNotice: false, ended: [] })
   // 並んで動くフックは、同じミリ秒に別の確認待ちを送ることがある
   assert.equal((await applyEvent(db, withId('e2', event('a', 'wait', 2)), 100)).applied, true)
   // 再開も、ID を残す
@@ -117,6 +118,44 @@ test('時刻の無い出来事も、ID があれば送り直しを見分ける',
   assert.equal((await applyEvent(db, wait, 200)).applied, false)
   // 送り直しの届いた時刻で、そのあいだに起きた出来事を古いものとして捨てない
   assert.equal((await applyEvent(db, withId('e2', event('a', 'resume', 150)), 200)).applied, true)
+})
+
+test('確認待ちと失敗のあとの出来事は、端末に残っている通知を用済みにする', async () => {
+  const db = database()
+  const clears = async (name: HookEvent['event'], at: number) => {
+    const got = await applyEvent(db, event('a', name, at), 100)
+    return [got.clearsNotice, got.changed]
+  }
+  assert.deepEqual(await clears('prompt', 1), [false, true])
+  assert.deepEqual(await clears('wait', 2), [false, true])
+  assert.deepEqual(await clears('resume', 3), [true, true])
+  assert.deepEqual(await clears('stop', 4), [false, true])
+  assert.deepEqual(await clears('fail', 5), [false, false])
+  // 失敗のあとの開始は、待機のまま変わらないが、失敗の通知は用済みになる
+  assert.deepEqual(await clears('start', 6), [true, true])
+  assert.deepEqual(await clears('prompt', 7), [false, true])
+  await applyEvent(db, event('a', 'wait', 8), 100)
+  // 反映しなかった出来事は、何も用済みにしない
+  assert.deepEqual(await clears('resume', 7), [false, false])
+})
+
+test('送れなかった通知は、次の出来事を反映するまで残す', async () => {
+  const db = memoryDatabase()
+  const unsent = () => db.query('SELECT unsent FROM sessions')[0]?.unsent
+  const data = { type: 'notify', session_id: 'a', at: '2' }
+  await applyEvent(db, withId('e2', event('a', 'wait', 2)), 100)
+  assert.equal(await isLatest(db, 'a', 'e2'), true)
+  await keepUnsent(db, 'a', 'e2', { data, not_before: 5 })
+  assert.deepEqual(JSON.parse(unsent()), { data, not_before: 5 })
+  // 送り直された同じ出来事では消えない
+  await applyEvent(db, withId('e2', event('a', 'wait', 2)), 100)
+  assert.deepEqual(JSON.parse(unsent()), { data, not_before: 5 })
+  await applyEvent(db, withId('e3', event('a', 'resume', 3)), 100)
+  assert.equal(unsent(), null)
+  // 送り直しているあいだに答えが出ていたら、残さない
+  assert.equal(await isLatest(db, 'a', 'e2'), false)
+  await keepUnsent(db, 'a', 'e2', { data, not_before: 5 })
+  assert.equal(unsent(), null)
 })
 
 test('終わったセッションの記録は、1 日たったら消す', async () => {

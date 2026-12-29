@@ -30,7 +30,7 @@ export function start(t: TestContext, { devices = ['phone'] }: { devices?: strin
   const sent: Sent[] = []
   /** Worker が waitUntil に渡した処理 */
   const background: Promise<unknown>[] = []
-  const backend = { db, sent, background, fcm: ok, request, get, post, cron }
+  const backend = { db, sent, background, fcm: ok, request, get, post, cron, settle }
 
   t.mock.method(console, 'error', () => {})
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -64,6 +64,15 @@ export function start(t: TestContext, { devices = ['phone'] }: { devices?: strin
   async function cron() {
     worker.scheduled(null as never, env, ctx)
     await Promise.all(background.splice(0))
+  }
+  /** 応答のあとも続く処理を、間を空ける待ちを飛ばして終わらせる（t.mock.timers で setTimeout を置き換えておく） */
+  async function settle() {
+    let done = false
+    void Promise.all(background.splice(0)).finally(() => (done = true))
+    while (!done) {
+      t.mock.timers.tick(1000)
+      await new Promise(setImmediate)
+    }
   }
   return backend
 }

@@ -1,14 +1,14 @@
 import { Hono } from 'hono'
 import { bearerAuth } from './auth.ts'
 import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp } from './events.ts'
-import { FcmInvalidTokenError, sendFcm, type FcmEnv, type FcmPriority } from './fcm.ts'
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat.ts'
-import { messagesFor } from './messages.ts'
+import { messagesFor, type Message } from './messages.ts'
 import type { Notification } from './notification.ts'
-import { applyEvent, sweep, type SessionRow } from './sessions.ts'
+import { notify, push, retrySoon, waitFor, type Delivery, type PushEnv } from './push.ts'
+import { applyEvent, isLatest, keepUnsent, sweep, type SessionRow, type Unsent } from './sessions.ts'
 import { parseUsage, usageAlerts, withoutUnsent, type Alerted } from './usage.ts'
 
-type Bindings = FcmEnv & { DB: D1Database; SHARED_SECRET: string }
+type Bindings = PushEnv & { SHARED_SECRET: string }
 
 /** 出来事が届かなくなったセッションを消すまでの時間。落ちたマシンの行を残さないため */
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000
@@ -45,30 +45,6 @@ app.post('/v1/devices/register', async (c) => {
   return c.json({ ok: true })
 })
 
-/** 登録されている全端末へ送る。FCM が無効と答えたトークンは消す。返り値は届けられた件数。 */
-async function push(env: Bindings, data: Record<string, string>, priority: FcmPriority): Promise<number> {
-  const rows = await env.DB.prepare('SELECT fcm_token FROM devices').all<{ fcm_token: string }>()
-  const tokens = (rows.results ?? []).map((r) => r.fcm_token)
-  const results = await Promise.allSettled(tokens.map((token) => sendFcm(env, { token, data }, priority)))
-  const invalid: string[] = []
-  let sent = 0
-  for (const r of results) {
-    if (r.status === 'fulfilled') sent++
-    else if (r.reason instanceof FcmInvalidTokenError) invalid.push(r.reason.token)
-    else console.error(r.reason instanceof Error ? r.reason.message : 'FCM send failed')
-  }
-  if (invalid.length > 0) {
-    await env.DB.prepare(`DELETE FROM devices WHERE fcm_token IN (${invalid.map(() => '?').join(',')})`)
-      .bind(...invalid)
-      .run()
-  }
-  return sent
-}
-
-/** 通知として出す。寝ている端末も起こす */
-const notify = (env: Bindings, notification: Notification): Promise<number> =>
-  push(env, { type: 'notify', ...notification }, 'high')
-
 app.post('/v1/events', async (c) => {
   const event = parseEvent(await c.req.json().catch(() => null))
   if (!event) return c.json({ error: 'invalid event' }, 400)
@@ -82,11 +58,35 @@ app.post('/v1/events', async (c) => {
   // 先頭が、通知か、ウィジェットを更新させる知らせ。残りは、一覧から消えたセッションの続き
   let pushed = 0
   for (const [i, message] of messagesFor(event, result, notification, now).entries()) {
-    const sent = await push(c.env, message.data, message.priority)
-    if (i === 0) pushed = sent
+    const delivery = await push(c.env, message)
+    if (i === 0) pushed = delivery.sent
+    // フックを待たせないように、送り直しは応答を返したあとに行う
+    if (delivery.retry.length > 0) c.executionCtx.waitUntil(redeliver(c.env, result.id, message, delivery))
   }
   return c.json({ ok: true, state, applied, notified: notification !== null, pushed })
 })
+
+/** 送っている最中の通知を、（ほかの）見回りに送らせない長さ */
+const REDELIVERING_MS = 60_000
+
+/**
+ * 一時的な失敗で送れなかった端末へ送り直す。それでも 1 台にも送れなかった通知は、見回りで送り直す。
+ * 通知は、待つあいだに次の出来事が届いたら（確認待ちに答えが出たなど）用済みになる
+ */
+async function redeliver(env: Bindings, eventId: string, message: Message, first: Delivery): Promise<void> {
+  const { type, session_id: sessionId = '' } = message.data
+  if (type !== 'notify') {
+    await retrySoon(env, message, first, async () => true)
+    return
+  }
+  const keep = (wait: number) => keepUnsent(env.DB, sessionId, eventId, { data: message.data, not_before: Date.now() + wait })
+  // 待つ前に残す。待っているあいだに Workers が処理を打ち切っても、見回りで送り直せるように
+  if (first.sent === 0) await keep(Math.max(waitFor(first.retry), REDELIVERING_MS))
+  const { sent, retry } = await retrySoon(env, message, first, () => isLatest(env.DB, sessionId, eventId))
+  if (first.sent > 0) return
+  if (sent === 0 && retry.length > 0) await keep(waitFor(retry))
+  else await keepUnsent(env.DB, sessionId, eventId, null)
+}
 
 app.post('/v1/help', async (c) => {
   const help = parseHelp(await c.req.json().catch(() => null))
@@ -196,7 +196,33 @@ async function alertSilentMachines(env: Bindings): Promise<void> {
   }
 }
 
+/** 1 台にも送れなかったセッションの通知を送り直す。Cron Trigger から呼ばれる */
+async function resendUnsent(env: Bindings): Promise<void> {
+  /** 読んだときから変わっていなければ書き換える */
+  const replace = async (sessionId: string, from: string, to: string | null): Promise<boolean> => {
+    const written = await env.DB.prepare('UPDATE sessions SET unsent = ?1 WHERE session_id = ?2 AND unsent = ?3').bind(to, sessionId, from).run()
+    return written.meta.changes > 0
+  }
+  const rows = await env.DB.prepare('SELECT session_id FROM sessions WHERE unsent IS NOT NULL').all<{ session_id: string }>()
+  for (const { session_id } of rows.results ?? []) {
+    // 前の通知を送っているあいだに用済みになっていたら送らないように、送る直前に読む
+    const row = await env.DB.prepare('SELECT unsent FROM sessions WHERE session_id = ?').bind(session_id).first<{ unsent: string | null }>()
+    if (!row?.unsent) continue
+    const { data, not_before } = JSON.parse(row.unsent) as Unsent
+    if (Date.now() < not_before) continue
+    // 前の見回りが長引いて重なったときに、同じ通知を 2 回送らないように、送る前に時刻を先へ動かす
+    const claimed = JSON.stringify({ data, not_before: Date.now() + REDELIVERING_MS } satisfies Unsent)
+    if (!(await replace(session_id, row.unsent, claimed))) continue
+    const { sent, retry } = await push(env, { data, priority: 'high' })
+    const failed = sent === 0 && retry.length > 0
+    await replace(session_id, claimed, failed ? JSON.stringify({ data, not_before: Date.now() + waitFor(retry) } satisfies Unsent) : null)
+  }
+}
+
 export default {
   fetch: app.fetch,
-  scheduled: (_controller, env, ctx) => ctx.waitUntil(alertSilentMachines(env)),
+  scheduled: (_controller, env, ctx) => {
+    ctx.waitUntil(alertSilentMachines(env))
+    ctx.waitUntil(resendUnsent(env))
+  },
 } satisfies ExportedHandler<Bindings>
