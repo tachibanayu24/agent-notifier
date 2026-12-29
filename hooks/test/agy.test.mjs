@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { agy, eventFor, isHeadless, lastMessage, messageFor, normalize, turnSeconds } from '../agents/agy.mjs'
+import { agy, eventFor, isHeadless, isServer, lastMessage, messageFor, normalize, turnSeconds } from '../agents/agy.mjs'
 import { AGENTS } from '../agents/index.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
@@ -100,6 +100,20 @@ test('手番にかかった秒数は、最後の本人の入力から数える',
   assert.equal(turnSeconds({ transcript_path }, NOW), 90)
   assert.equal(turnSeconds({ transcript_path: join(tmp, 'none.jsonl') }, NOW), null)
   assert.equal(turnSeconds({ transcript_path: transcript(user('いつか')) }, NOW), null)
+})
+
+test('共有サーバーのプロセスを、コマンドラインで見分ける', () => {
+  // `agy server start` が起動するプロセス（1.6.5 の実物）
+  assert.ok(isServer('/Users/me/.local/bin/agy --log-file=/Users/me/.gemini/antigravity-cli/daemon/cli-server.log server run'))
+  assert.ok(isServer('agy server run'))
+  assert.ok(!isServer('/Users/me/.local/bin/agy'))
+  assert.ok(!isServer('agy --server'))
+  // `ps` の出力には引用符が残らない。指示の文の中の `server run` を拾わない
+  assert.ok(!isServer('agy -i agy server run を説明して'))
+  assert.ok(!isServer('agy -i explain agy server run'))
+  assert.ok(!isServer('agy --prompt-interactive=explain server run'))
+  assert.ok(!isServer('agy server run --help を説明して'))
+  assert.ok(!isServer(''))
 })
 
 test('1 回の指示を実行して終わる起動を見分ける', () => {

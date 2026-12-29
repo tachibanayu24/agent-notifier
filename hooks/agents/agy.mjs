@@ -12,6 +12,8 @@ import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, processA
 
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'ask_question'
+// 指示の文を渡す、起動のオプション
+const PROMPT_OPTION = /\s(-p|--print|--prompt|-i|--prompt-interactive)(\s|=|$)/
 
 /** 手番が、終わらないまま打ち切られた理由（エラー、モデルの呼び出しやトークンの上限） */
 const FAILED = new Set(['ERROR', 'MAX_INVOCATIONS', 'MAX_FORCED_INVOCATIONS', 'MAX_TOKEN_BUDGET_EXCEEDED'])
@@ -105,9 +107,15 @@ export function turnSeconds(input, now) {
  * 対話の起動（`-i`）も含めて、最初に出てくるオプションで決める
  */
 export function isHeadless(args) {
-  const first = /\s(-p|--print|--prompt|-i|--prompt-interactive)(\s|=|$)/.exec(args)
+  const first = PROMPT_OPTION.exec(args)
   return first !== null && first[1] !== '-i' && first[1] !== '--prompt-interactive'
 }
+
+/**
+ * 共有サーバー（`agy server start` が起動する `agy server run`）のコマンドラインか。
+ * 指示の文が `server run` で終わる起動を拾わないように、指示を渡すオプションがあれば違うとする
+ */
+export const isServer = (args) => /\sserver\s+run\s*$/.test(args) && !PROMPT_OPTION.test(args)
 
 /**
  * フックの返事。何も変えない。返さないと、Antigravity はフックの失敗として記録する。
@@ -131,7 +139,10 @@ export const agy = {
   hurried: () => false,
   open(input, event, { home }) {
     const process = findAncestor([agy.command])
-    if (process !== null && isHeadless(processArgs(process.pid))) return false
+    const args = process === null ? '' : processArgs(process.pid)
+    if (isHeadless(args)) return false
+    // 共有サーバーは、起動したときに過去の会話を読み込んで、その開始を知らせる。人が始めたセッションではない
+    if (event === 'start' && isServer(args)) return false
     // セッションの終わりにフックが届かないので、プロセスが終わったことで、セッションが終わったと分かるようにする
     remember(trackedDir(home, agy.id), input.session_id, process)
     return { name: null }

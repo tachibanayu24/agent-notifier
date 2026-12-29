@@ -91,7 +91,7 @@
 - Antigravity（`agy`）は、入力を受け取った合図のフックが無いので、手番の最初のモデル呼び出しの前（`PreInvocation` の `invocationNum` が 0）を手番の始まりにする。手番の最後の発言と長さは、会話記録（`transcript.jsonl`）から読む。サブエージェントの会話（`rootConversationId` が違う）は、親の会話のセッションの中の出来事として扱う
 - Antigravity には、セッションの終わりのフックが無い。フックが `~/.cache/agent-notifier/sessions/agy/` にプロセスを書き残し、プロセスが終わったセッションは、同じマシンの次の出来事で消える
 - Antigravity の手番が、エラーか、モデルの呼び出しやトークンの上限で打ち切られたとき（`terminationReason` が `ERROR`、`MAX_INVOCATIONS`、`MAX_FORCED_INVOCATIONS`、`MAX_TOKEN_BUDGET_EXCEEDED`）は、完了ではなく失敗として送る
-- `agy -p`（`--print`、`--prompt`）は、プロセスの引数で見分けて、送らない。Antigravity の共有サーバー（`--server`。既定は使わない）の下で動くセッションは確かめていない
+- `agy -p`（`--print`、`--prompt`）は、プロセスの引数で見分けて、送らない。Antigravity の共有サーバー（`agy server start`。既定は使わない）は、起動したときに過去の会話の開始を知らせるので、共有サーバーからの開始は送らない。共有サーバーにつないだセッション（`agy --server`）は、サーバーが動いているあいだ一覧に残る
 - `claude -p` と Agent SDK は、セッションのファイルの `entrypoint`（`sdk-cli` など）で見分けて、送らない（`kind` は、`claude -p` でも `interactive` になる）。Remote Control につながっているセッションは、`entrypoint` が何であっても送る
 - Claude Code のセッションの一覧は `~/.claude/sessions/` から読む。`CLAUDE_CONFIG_DIR` で別のディレクトリを使ったことがあれば、それも読む（使ったディレクトリは `~/.cache/agent-notifier/claude-config-dirs/` に書き残す）
 - Codex のセッションには名前と開く URL を付けない。通知をタップするとアプリが開く
