@@ -115,6 +115,8 @@ test('時刻の無い出来事も、ID があれば送り直しを見分ける',
   const wait = withId('e1', event('a', 'wait', 0, { at: null }))
   assert.equal((await applyEvent(db, wait, 100)).applied, true)
   assert.equal((await applyEvent(db, wait, 200)).applied, false)
+  // 送り直しの届いた時刻で、そのあいだに起きた出来事を古いものとして捨てない
+  assert.equal((await applyEvent(db, withId('e2', event('a', 'resume', 150)), 200)).applied, true)
 })
 
 test('終わったセッションの記録は、1 日たったら消す', async () => {

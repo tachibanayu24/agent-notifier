@@ -50,7 +50,8 @@ const ids = (result: { results?: unknown[] } | undefined): string[] =>
 export async function applyEvent(db: Database, event: HookEvent, now: number): Promise<Applied> {
   const at = event.at ?? now
   const state = stateAfter(event.event)
-  // ID を送らない古いフックの出来事は、種類と時刻が同じなら送り直しとみなす
+  // フックは、応答を受け取れなかった出来事を送り直す。同じ出来事を 2 回反映して、通知を 2 回出さないように、
+  // 行に残した ID と同じものは反映しない。ID を送らない古いフックの出来事は、種類と時刻が同じなら送り直しとみなす
   const id = event.id ?? `${event.event}:${at}`
   /** 行の無いセッションに、この時刻までの出来事が届いたことを残す */
   const absent = (select: string, ...values: unknown[]) =>
@@ -64,7 +65,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
   // 前の内容の読み取りも、書き込みと同じバッチ（1 つのトランザクション）に入れる。
   // 別々に読むと、同時に届いた出来事どうしで、変わったかどうかを見誤る
   const writes: Statement[] = [
-    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine, event_id FROM sessions WHERE session_id = ?').bind(event.session_id),
+    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine FROM sessions WHERE session_id = ?').bind(event.session_id),
   ]
   if (state === null) {
     writes.push(
@@ -77,7 +78,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
       db
         .prepare(
           `UPDATE sessions SET state = ?3, since = CASE WHEN state = ?3 THEN since ELSE ?4 END, updated_at = ?4, event_at = ?2, event_id = ?5
-           WHERE session_id = ?1 AND event_at <= ?2 RETURNING session_id`,
+           WHERE session_id = ?1 AND event_at <= ?2 AND event_id IS NOT ?5 RETURNING session_id`,
         )
         .bind(event.session_id, at, state, now, id),
       // 行がまだ無いとき（その前の出来事が届いていない）も、再開より前の確認待ちが後から届いたら反映しない
@@ -98,7 +99,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
              event_id = excluded.event_id,
              since = CASE WHEN sessions.state = excluded.state THEN sessions.since ELSE excluded.since END,
              state = excluded.state
-           WHERE excluded.event_at >= sessions.event_at
+           WHERE excluded.event_at >= sessions.event_at AND sessions.event_id IS NOT excluded.event_id
            RETURNING session_id`,
         )
         .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at, id),
@@ -140,10 +141,8 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
 
   const results = await db.batch(writes)
   type Shown = Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine'>
-  const current = ((results[0]?.results ?? [])[0] as (Shown & { event_id: string | null }) | undefined) ?? null
-  // フックは、応答を受け取れなかった出来事を送り直す。同じ出来事を 2 回反映して、通知を 2 回出さない
-  const repeated = current !== null && current.event_id === id
-  const applied = ids(results[1]).length > 0 && !repeated
+  const current = ((results[0]?.results ?? [])[0] as Shown | undefined) ?? null
+  const applied = ids(results[1]).length > 0
   const ended = [...(state === null && applied ? [event.session_id] : []), ...removals.flatMap((i) => ids(results[i]))]
   const shown = (row: Shown) => JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine])
   const changed =
