@@ -8,7 +8,7 @@
 // - フックは、標準出力に JSON を返す決まり
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
-import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, processArgs, readTail, remember, secondsSince, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, entriesFromEnd, findAncestor, processArgs, remember, secondsSince, trackedDir } from '../lib.mjs'
 
 /** 本人に質問するツール。答えるまで手番が止まる */
 const QUESTION_TOOL = 'ask_question'
@@ -58,22 +58,9 @@ export const waitingFor = (input) => ({
   tool: typeof input?.tool_name === 'string' ? input.tool_name : '',
 })
 
-/** 会話記録の行を、新しいほうから順に返す。読めない行は除く */
-function* stepsFromEnd(transcriptPath) {
-  const lines = readTail(transcriptPath)?.split('\n') ?? []
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i]) continue
-    try {
-      yield JSON.parse(lines[i])
-    } catch {
-      // 末尾だけを読むので、最初の行は途中から始まっていることがある
-    }
-  }
-}
-
 /** 最後の発言。無ければ null。 */
 export function lastMessage(transcriptPath) {
-  for (const step of stepsFromEnd(transcriptPath)) {
+  for (const step of entriesFromEnd(transcriptPath)) {
     if (step?.type === 'USER_INPUT') return null
     if (step?.type === 'PLANNER_RESPONSE' && typeof step.content === 'string' && step.content.trim()) return step.content
   }
@@ -93,7 +80,7 @@ export function messageFor(input, event) {
 
 /** 手番にかかった秒数。会話記録の、最後の本人の入力の時刻から数える。分からなければ null。 */
 export function turnSeconds(input, now) {
-  for (const step of stepsFromEnd(input?.transcript_path)) {
+  for (const step of entriesFromEnd(input?.transcript_path)) {
     if (step?.type !== 'USER_INPUT') continue
     const at = Date.parse(step.created_at)
     return secondsSince(Number.isNaN(at) ? null : at, now)

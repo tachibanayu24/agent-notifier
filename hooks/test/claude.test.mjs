@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
+import { announces, claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
 import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clearWaitingExcept, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
@@ -863,4 +863,15 @@ test('人が向き合っていないセッションの許可では、目印を�
 
 test('構文が正しい', () => {
   execFileSync(process.execPath, ['--check', HOOK])
+})
+
+test('続けて求めた許可のうち、通知が届く長さだけ待っているものを選ぶ', () => {
+  const asked = (at) => ({ actor: String(at), tool: 'Bash', input: {}, quiet: true, at, file: `${at}-1.quiet.json` })
+  const [a, b] = [asked(1000), asked(1800)]
+  const find = (waiting, now) => announces({ notification_type: 'permission_prompt' }, waiting, now)
+  // 後に求めた b は、すぐ承認されて、まだ動いている。約 6 秒後に届いたのは a の通知
+  assert.equal(find([a, b], 7000), a)
+  assert.equal(find([{ ...a, quiet: false, since: a.at, at: 7000 }, b], 7800), b)
+  // ずっと前に承認されて、まだ動いているものは選ばない
+  assert.equal(find([asked(1), { ...b, at: 60_000 }], 66_000).at, 60_000)
 })

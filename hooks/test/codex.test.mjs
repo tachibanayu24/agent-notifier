@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -827,6 +827,41 @@ test('許可を断られて終わったサブエージェントの確認待ち�
     assert.deepEqual(received.map((b) => b.event), ['wait', 'stop'])
     assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')), null)
   }
+})
+
+test('調べているあいだに書き直されたセッションのファイルを消さず、生きているものに含める', () => {
+  const dir = join(tmp, 'sessions')
+  remember(dir, 's1', { pid: 1, procStart: null })
+  remember(dir, 'dead', { pid: 2, procStart: null })
+  // プロセスを調べているあいだに、同じセッションが新しいプロセスで再開した
+  const starts = () => {
+    const path = join(dir, 's1.json')
+    const { atime, mtime } = statSync(path)
+    remember(dir, 's1', { pid: 30, procStart: null })
+    utimesSync(path, atime, mtime) // 更新時刻が同じになっても、書き直したと分かる
+    return new Map()
+  }
+  assert.deepEqual(aliveTrackedSessionIds(dir, starts), ['s1'])
+  assert.deepEqual(readdirSync(dir), ['s1.json'])
+  assert.equal(JSON.parse(readFileSync(join(dir, 's1.json'), 'utf8')).pid, 30)
+})
+
+test('Codex がすぐ打ち切るフックは、調べものが遅くても、期限までに送る', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([{ ...base, hook_event_name: 'UserPromptSubmit' }])
+  const env = { ...slowed(), CODEX_HOME: join(tmp, 'codex-home') }
+  mkdirSync(env.CODEX_HOME)
+  writeFileSync(join(env.CODEX_HOME, 'state_1.sqlite'), '')
+  writeFileSync(join(tmp, 'slow-bin/sqlite3'), '#!/bin/sh\nexec sleep 5\n', { mode: 0o755 })
+  for (const [hook_event_name, event] of [['Interrupt', 'stop'], ['SessionEnd', 'end']]) {
+    const started = Date.now()
+    await run([{ ...base, hook_event_name }], env)
+    assert.equal(received.at(-1).event, event)
+    assert.ok(Date.now() - started < 2500, `${hook_event_name}: ${Date.now() - started}ms`)
+  }
+  // 引数を聞く ps も呼ばない
+  assert.equal(existsSync(join(tmp, 'ps-called')), false)
 })
 
 test('常駐の app-server を見分ける', () => {

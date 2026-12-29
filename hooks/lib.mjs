@@ -2,11 +2,22 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, join } from 'node:path'
 
 const TAIL_BYTES = 4_000_000
+
+/** ほかのコマンドを待ってよい時刻（ミリ秒） */
+let deadline = Infinity
+
+/** 送る前の調べものを、この時刻までに終わらせる。過ぎたら、分からなかったものとして先へ進む */
+export function setDeadline(at) {
+  deadline = at
+}
+
+/** コマンドを待つ長さ。`limit` と、期限までの残りの短いほう（0 は無制限になるので、1 より短くしない） */
+export const within = (limit) => Math.max(1, Math.min(limit, deadline - Date.now()))
 
 /** この入力を起こしたサブエージェントの ID。セッションの本体なら空文字。サブエージェントのフックも、親と同じ session_id で届く */
 export const actorOf = (input) => (typeof input?.agent_id === 'string' ? input.agent_id : '')
@@ -289,6 +300,21 @@ export function readTail(path) {
   }
 }
 
+/** 会話記録（1 行に 1 つの JSON）の末尾を、新しいほうから順に返す。`marker` があれば、それを含む行だけを読む。読めない行は除く */
+export function* entriesFromEnd(path, marker = '') {
+  const lines = readTail(path)?.split('\n') ?? []
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i] || !lines[i].includes(marker)) continue
+    let entry
+    try {
+      entry = JSON.parse(lines[i])
+    } catch {
+      continue // 末尾だけを読むので、最初の行は途中から始まっていることがある
+    }
+    if (entry && typeof entry === 'object') yield entry
+  }
+}
+
 // ---- 動いているセッションの一覧 ----
 //
 // セッションごとに `{sessionId, pid, procStart}` の JSON を 1 つ置いたディレクトリを読む。
@@ -351,6 +377,17 @@ export function remember(dir, sessionId, found) {
   replaceFile(join(dir, `${sessionId}.json`), JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
 }
 
+/** 書き残したセッションに、出来事が届いたことだけを残す。書き残していなければ false */
+export function touch(dir, sessionId) {
+  try {
+    const now = new Date()
+    utimesSync(join(dir, `${sessionId}.json`), now, now)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function forget(dir, sessionId) {
   rmSync(join(dir, `${sessionId}.json`), { force: true })
 }
@@ -373,6 +410,8 @@ export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
     return e.code === 'ENOENT' ? [] : null
   }
   if (names.length === 0) return []
+  // 読む前のファイル。調べているあいだに書き直されたものを見分ける
+  const before = new Map(names.map((name) => [name, revisionOf(join(dir, name))]))
   const { sessions, complete } = readSessions(dir)
   if (!complete) return null
   const unknown = []
@@ -388,8 +427,42 @@ export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
   const running = aliveSessionIds(dir, processStarts)
   if (!running) return null
   const alive = [...running, ...unknown]
-  for (const name of names) if (!alive.includes(basename(name, '.json'))) rmSync(join(dir, name), { force: true })
+  for (const name of names) {
+    const id = basename(name, '.json')
+    if (!alive.includes(id) && !discard(join(dir, name), before.get(name))) alive.push(id)
+  }
   return alive
+}
+
+/** ファイルが書き直されると変わる値。書き直すと別のファイルに置き換わるので、更新時刻が同じでも番号で分かる。無ければ null */
+function revisionOf(path) {
+  try {
+    const { ino, mtimeMs } = statSync(path)
+    return `${ino}:${mtimeMs}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 落ちたセッションのファイルを捨てる。`revision` のあとに、ほかのフックが書き直していたら、残して false を返す。
+ * 確かめてから消すまでのあいだに書き直されないように、名前を変えてから確かめる
+ */
+function discard(path, revision) {
+  const aside = `${path}.${process.pid}.old`
+  try {
+    renameSync(path, aside)
+  } catch {
+    return true // ほかのフックが捨てた
+  }
+  const rewritten = revisionOf(aside) !== revision
+  try {
+    if (rewritten) linkSync(aside, path)
+  } catch {
+    // そのあいだに、また書かれた。新しいほうを残す
+  }
+  rmSync(aside, { force: true })
+  return !rewritten
 }
 
 // ---- プロセス ----
@@ -401,7 +474,7 @@ function runningProcessStarts(pids) {
   try {
     const out = execFileSync('/bin/ps', ['-o', 'pid=,lstart=', '-p', pids.join(',')], {
       encoding: 'utf8',
-      timeout: 2000,
+      timeout: within(2000),
       stdio: ['ignore', 'pipe', 'ignore'],
       env: { TZ: 'UTC', LC_ALL: 'C' },
     })
@@ -431,7 +504,7 @@ function pidExists(pid) {
 function processInfo(pid) {
   const out = execFileSync('/bin/ps', ['-o', 'ppid=,lstart=,comm=', '-p', String(pid)], {
     encoding: 'utf8',
-    timeout: 2000,
+    timeout: within(2000),
     stdio: ['ignore', 'pipe', 'ignore'],
     env: { TZ: 'UTC', LC_ALL: 'C' },
   })
@@ -442,7 +515,7 @@ function processInfo(pid) {
 /** プロセスの引数を含むコマンドライン。聞けなければ空文字 */
 export function processArgs(pid, run = execFileSync) {
   try {
-    return run('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    return run('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: within(2000), stdio: ['ignore', 'pipe', 'ignore'] }).trim()
   } catch {
     return ''
   }
@@ -475,7 +548,7 @@ export function workspaceTitle(env, run = execFileSync) {
   try {
     const out = run(env.CMUX_BUNDLED_CLI_PATH || 'cmux', ['workspace', 'list', '--json'], {
       encoding: 'utf8',
-      timeout: 3000,
+      timeout: within(3000),
       stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...env, CMUX_QUIET: '1' },
     })
@@ -504,7 +577,7 @@ export function loadConfig(path) {
 const machineName = (config) => config.AGENT_NOTIFIER_MACHINE || hostname().split('.')[0]
 
 /** 通知の本文にする文字列の長さの上限。バックエンドでも切るが、長い発言をそのまま送らない */
-const MESSAGE_LIMIT = 1000
+export const MESSAGE_LIMIT = 1000
 
 /**
  * 本人を呼ぶときにバックエンドへ送る内容。

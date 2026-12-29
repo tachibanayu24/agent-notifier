@@ -2,7 +2,7 @@
 
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveSessionIds, answered, commonEventFor, fingerprint, readSessions, readTail, secondsSince, stoppedByUser } from '../lib.mjs'
+import { actorOf, aliveSessionIds, answered, commonEventFor, entriesFromEnd, fingerprint, readSessions, secondsSince, stoppedByUser } from '../lib.mjs'
 
 /** 許可や質問で、本人の入力を待っていることを表す通知の種類 */
 const WAITING = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog']
@@ -10,8 +10,10 @@ const WAITING = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dia
 /** MCP の入力待ちの目印に、ツールの名前の代わりに書く値。同じ名前のツールは無いので、ツールが動いても解除されない */
 const ELICITATION = '(elicitation)'
 
-/** `permission_prompt` の通知は、許可を求めてから約 6 秒後に届く。それより少し短い長さ（ミリ秒） */
-const PROMPT_AFTER_MS = 5000
+/** `permission_prompt` の通知が、許可を求めてから届くまでの、おおよその長さ（ミリ秒） */
+const PROMPT_AFTER_MS = 6000
+/** これより短いうちには届かない長さ（ミリ秒） */
+const PROMPT_AT_LEAST_MS = 5000
 
 /** この長さ（ミリ秒）のうちに求めた許可は、通知が求めた順に届くとは限らないものとして扱う */
 const TOGETHER_MS = 3000
@@ -83,7 +85,7 @@ export function waitingFor(input) {
 /**
  * この通知が知らせている、PermissionRequest で書いた待ち。分からなければ null。
  * 通知には、どの許可のものかが書かれていないので、届く時刻から選ぶ。通知の前に承認されて、まだ動いているツールの待ちも
- * 残っているので、通知が届くだけの時間がたったもののうち、いちばん新しいものにする。
+ * 残っているので、通知が届くだけの時間がたったもののうち、求めてからの長さが、通知の届く長さにいちばん近いものにする。
  * 答えるまでのあいだに、同じ許可の通知がもう一度届くことがある。もう知らせた待ちより前に求めた許可は、
  * 通知の前に承認されたものなので、選ばずに、もう知らせた待ちを返す
  */
@@ -92,7 +94,10 @@ export function announces(input, waiting, now) {
   const requests = (waiting ?? []).filter((w) => w.input)
   const quiet = requests.filter((w) => w.quiet)
   const told = requests.findLast((w) => !w.quiet)
-  const due = quiet.findLast((w) => now - w.at >= PROMPT_AFTER_MS && (!told || w.at > told.since - TOGETHER_MS))
+  const distance = (w) => Math.abs(now - w.at - PROMPT_AFTER_MS)
+  const [due] = quiet
+    .filter((w) => now - w.at >= PROMPT_AT_LEAST_MS && (!told || w.at > told.since - TOGETHER_MS))
+    .sort((a, b) => distance(a) - distance(b))
   return due ?? told ?? quiet.at(-1) ?? null
 }
 
@@ -178,16 +183,7 @@ function isPrompt(entry) {
 
 /** 本人が最後に入力した時刻（ミリ秒）。読めなければ null。 */
 export function turnStartedAt(transcriptPath) {
-  const text = readTail(transcriptPath)
-  if (text === null) return null
-  const lines = text.split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let entry
-    try {
-      entry = JSON.parse(lines[i])
-    } catch {
-      continue
-    }
+  for (const entry of entriesFromEnd(transcriptPath)) {
     if (!isPrompt(entry)) continue
     const at = Date.parse(entry.timestamp)
     return Number.isNaN(at) ? null : at
