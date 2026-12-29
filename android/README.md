@@ -1,99 +1,107 @@
-# android — agent-notifier の Android アプリ
+# android
 
-Claude Code と Codex のセッションの完了と待機を通知し、アプリの画面とホーム画面のウィジェットでセッションの状態と契約ごとの利用枠を見せる。スマホからの操作（承認、回答、プロンプト送信）はしない。
+The Android app. It notifies you when Claude Code, Codex and Antigravity sessions finish or wait, and shows the state of the sessions and the usage of each plan in the app and in home screen widgets. It doesn't operate the sessions (approve, answer, send prompts).
 
-## 構成
+## Build
 
-```
-AgentNotifierApp                 通知チャンネル（完了、確認待ち、呼び出し）を作る
-MainActivity                  一覧と設定の 2 画面を切り替える。未設定なら設定から始める
-ui/DashboardScreen            一覧: セッションの状態と、契約ごとの利用枠（ウィジェットと同じ行、同じ配色）
-ui/SettingsScreen             設定: バックエンドの設定、登録の状態、通知の権限、テスト通知
-ui/MainViewModel              画面が出ているあいだ、30 秒ごとに GET /v1/sessions、/v1/usage を取り直す（引っ張っても取り直す）
-notification/
-  AgentNotifierMessagingService  FCM の受信
-  RegistrationWorker          トークンが入れ替わったときのデバイス登録（通信を待ち、失敗したらやり直す）
-  FcmEvent                    data メッセージの解釈と、通知の出し消しの決定（Android に依存しない）
-  Notifier                    通知を出す、消す
-widget/
-  AgentNotifierWidget            セッションのウィジェット（保存済みの状態を描くだけ）
-  UsageWidget                 利用枠のウィジェット（同上）
-  WidgetStyle                 2 つのウィジェットに共通の見た目（配色、枠、見出し）
-  AgentNotifierWidgetReceiver    ウィジェットの追加で定期同期を始める
-  UsageWidgetReceiver         同上
-  WidgetSyncWorker            置かれているウィジェットの分だけ GET /v1/sessions、/v1/usage を取り、状態に書く
-  WidgetRows                  セッションの行の文言と経過時間の整形（Android に依存しない）
-  UsageRows                   利用枠の行の文言、ゲージ、見込みの計算（Android に依存しない）
-data/
-  Config                      DataStore に URL、共有シークレット、デバイス ID を保存
-  BackendClient               Ktor のクライアント（POST /v1/devices/register、GET /v1/sessions、GET /v1/usage）
-  Sessions                    GET /v1/sessions の応答の型と解釈
-  Usage                       GET /v1/usage の応答の型と解釈
-```
-
-### FCM の data メッセージ
-
-| type | 動き |
-| --- | --- |
-| `notify` | `kind`（`done` / `wait` / `help`）の通知を、種類ごとのチャンネルに出す。同じセッションの同じ種類は上書きし、`done` は同じセッションの `wait` を消す（`help` は消さない）。タップで `url` を開く（空なら自分のアプリ） |
-| `sync` | 通知は出さない。`state` が `waiting` と `unchanged` 以外なら、そのセッションの `wait` を消す |
-
-### 通知チャンネル
-
-種類ごとの設定は `NotifyKind`（`notification/FcmEvent.kt`）にある。音はどれも鳴らさない。
-
-| 種類 | チャンネル（ID） | 重要度 | バイブレーション |
-| --- | --- | --- | --- |
-| `done` | 完了（`notify`） | 標準 | 60ms を 1 回 |
-| `wait` | 確認待ち（`wait`） | 高（画面の上に出る） | 180ms を 2 回 |
-| `help` | 呼び出し（`help`） | 高（画面の上に出る） | 500ms を 3 回 |
-
-FCM は届く順を保証しないので、どちらも出来事の時刻（`at`）を見る。
-
-- セッションごとに、最後に反映した出来事の時刻を覚える（`EventTimes`）。それより前の出来事の知らせでは、そのセッションの通知を出しも消しもしない
-- `wait` を消すときは、消す知らせより後の出来事で出た `wait` は残す
-- `ended`（一覧から消えたセッション）の `wait` は、どの知らせでも消す
-- FCM が保留していた知らせを捨てたとき（`onDeletedMessages`）は、一覧を取り直す
-
-端末は同じアプリの通知を 1 つに束ねるので、種類ごとに束（`kind:<種類>`）と見出しの通知を自分で作り、`help` や `wait` が `done` の束に埋もれないようにする。中身が無くなった束の見出しは、次の受信かアプリを開いたときに消す。
-
-重要度とバイブレーションは、チャンネルを作ったあとはアプリから変えられない（端末の設定で本人が変える）。コードで変えるなら ID ごと変える。
-
-どちらも受け取ったらウィジェットを同期する。ウィジェットは、ほかに追加時と 15 分ごと（WorkManager）に同期する。
-
-## ビルド
-
-システムに Java が無ければ、Android Studio 同梱の JDK を使う。
+If there is no Java on the system, use the JDK that comes with Android Studio.
 
 ```sh
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 cd android
 ./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest    # JVM のユニットテスト（app/src/test）
+./gradlew testDebugUnitTest    # JVM unit tests (app/src/test)
 ./gradlew lintDebug
 ```
 
-### 必要なファイル（どちらも gitignore 済み）
+### Files you provide
 
-- `app/google-services.json`: Firebase のコンソールで、パッケージ名 `com.tachibanayu24.agentnotifier` のアプリを登録して取得する
-- `local.properties`: Android SDK の場所と、バックエンドの設定
+Both are ignored by git.
+
+- `app/google-services.json`: register an Android app with the package name `com.tachibanayu24.agentnotifier` in the Firebase console and download it.
+- `local.properties`: where the Android SDK is, and the backend's settings.
 
 ```properties
 sdk.dir=/Users/<you>/Library/Android/sdk
-AGENT_NOTIFIER_BACKEND_URL=https://<backend のホスト>
-AGENT_NOTIFIER_SHARED_SECRET=<backend の SHARED_SECRET と同じ値>
+AGENT_NOTIFIER_BACKEND_URL=https://<your backend's host>
+AGENT_NOTIFIER_SHARED_SECRET=<the same value as the backend's SHARED_SECRET>
 ```
 
-`AGENT_NOTIFIER_*` はビルド時に `BuildConfig` に入り、初回起動時に DataStore へコピーされる。空のままなら、アプリの画面で入力する。
+The `AGENT_NOTIFIER_*` values go into `BuildConfig` at build time and are copied to DataStore on first launch. If you leave them empty, enter them in the app's settings screen instead.
 
-## 端末に入れる
+A build made with these values contains your shared secret. Don't hand the APK to anyone.
 
-USB デバッグを有効にした端末をつなぎ、次のどちらかで入れる。
+## Install
+
+Connect a phone with USB debugging on and run one of these.
 
 ```sh
 ./gradlew installDebug
-# または
+# or
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-起動すると通知の権限を求め、デバイスを登録する。設定の画面（一覧の右上の歯車）の「テスト通知」の 3 つのボタンで、種類ごとの通知を端末内で出せる（バイブレーションの違いを確かめられる）。
+On launch the app asks for permission to post notifications and registers the device with the backend. In the settings screen (the gear at the top right of the list), the three test buttons post a notification of each kind locally, so you can feel the difference in vibration.
+
+Add the two widgets (sessions, usage) from the home screen's widget picker.
+
+## Layout
+
+```
+AgentNotifierApp                 creates the notification channels (done, waiting, call)
+MainActivity                     switches between the list and the settings; starts in the settings when unconfigured
+ui/DashboardScreen               the list: session states and the usage of each plan (same rows and colors as the widgets)
+ui/SettingsScreen                settings: the backend, registration status, notification permission, test notifications
+ui/MainViewModel                 reloads GET /v1/sessions and /v1/usage every 30 seconds while on screen, and on pull
+notification/
+  AgentNotifierMessagingService  receives FCM
+  RegistrationWorker             registers the device when the token changes (waits for a connection, retries on failure)
+  FcmEvent                       reads data messages and decides which notifications to post and remove (no Android dependency)
+  EventTimes                     the time of the last event applied, per session
+  Notifier                       posts and removes notifications
+widget/
+  AgentNotifierWidget            the session widget (draws the saved state, nothing else)
+  UsageWidget                    the usage widget (likewise)
+  WidgetStyle                    the look both widgets share (colors, frame, header)
+  AgentNotifierWidgetReceiver    starts periodic sync when the widget is added
+  UsageWidgetReceiver            likewise
+  WidgetSyncWorker               fetches /v1/sessions and /v1/usage for the widgets that are placed, and saves the state
+  WidgetRows                     the text of a session row and its elapsed time (no Android dependency)
+  UsageRows                      the text, gauge and projection of a usage row (no Android dependency)
+data/
+  Agent                          the known agents: display name and logo
+  Config                         the URL, shared secret and device ID in DataStore
+  BackendClient                  the Ktor client (POST /v1/devices/register, GET /v1/sessions, GET /v1/usage)
+  Sessions                       the type and parsing of the /v1/sessions response
+  Usage                          the type and parsing of the /v1/usage response
+```
+
+## FCM data messages
+
+| `type` | What the app does |
+|---|---|
+| `notify` | Posts a notification of its `kind` (`done`, `wait`, `help`) on that kind's channel. The same kind for the same session replaces the previous one, and `done` removes the same session's `wait` (never `help`). A tap opens `url`, or this app when it is empty |
+| `sync` | Posts nothing. Unless `state` is `waiting` or `unchanged`, removes that session's `wait` |
+
+Either one makes the widgets sync. Otherwise the widgets sync when added and every 15 minutes (WorkManager).
+
+FCM doesn't guarantee order, so both look at the time of the event (`at`).
+
+- The time of the last event applied is remembered per session (`EventTimes`). A message about an earlier event neither posts nor removes that session's notifications.
+- When removing a `wait`, one that was posted by an event later than the removing message stays.
+- The `wait` of a session in `ended` (it left the list) is removed by any message.
+- When FCM drops messages it was holding (`onDeletedMessages`), the list is reloaded.
+
+## Notification channels
+
+The settings of each kind are in `NotifyKind` (`notification/FcmEvent.kt`). None of them makes a sound.
+
+| Kind | Channel (ID) | Importance | Vibration |
+|---|---|---|---|
+| `done` | 完了 (`notify`) | Default | 60 ms, once |
+| `wait` | 確認待ち (`wait`) | High (heads-up) | 180 ms, twice |
+| `help` | 呼び出し (`help`) | High (heads-up) | 500 ms, three times |
+
+Importance and vibration can't be changed from the app once a channel exists; the user changes them in the system settings. To change them in code, change the channel's ID.
+
+Android bundles an app's notifications into one group. The app makes its own groups, one per kind and agent (`kind:<kind>:<agent>`), each with a summary notification, so that a `help` or a `wait` isn't buried in a bundle of `done`. Each notification shows its agent's logo as the large icon. The summary of a group that has become empty is removed on the next message or when the app is opened.
