@@ -5,7 +5,8 @@
 // - 本人への質問には専用のフックが無いので、質問のツールが動く前の PreToolUse で拾う
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
-import { closeSync, openSync, readSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { closeSync, openSync, readdirSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
@@ -100,14 +101,41 @@ export function isHeadless(transcriptPath) {
   }
 }
 
+const ID = /^[\w-]+$/
+// 本人の `~/.sqliterc` で出力の形が変わらないようにする
+const SQLITE_OPTIONS = ['-readonly', '-init', '/dev/null', '-batch', '-noheader', '-list']
+
 /**
- * スマホの ChatGPT アプリで、このセッションを開く URL。セッションの ID が分からなければ null。
- * 開けるのは、ChatGPT アプリにつないであるマシン（デスクトップアプリの Connections）のセッション。
- * つないでいないマシンのセッションでは、アプリの Codex の画面が開く
+ * このマシンを ChatGPT アプリにつないだときの ID（アプリの URL の `hostId`）。つないでいなければ null。
+ * Codex が状態を持つデータベース（`state_<数字>.sqlite`）の `remote_control_enrollments` から読む。
+ * 文書には無い保存先なので、読めなければ、つないでいないものとして扱う
+ */
+export function remoteHostId(env) {
+  const home = env?.CODEX_HOME || (env?.HOME ? join(env.HOME, '.codex') : null)
+  if (!home) return null
+  try {
+    const db = readdirSync(home)
+      .filter((name) => /^state_\d+\.sqlite$/.test(name))
+      .sort((a, b) => parseInt(b.slice(6), 10) - parseInt(a.slice(6), 10))[0]
+    if (!db) return null
+    const sql = 'SELECT environment_id FROM remote_control_enrollments WHERE environment_id IS NOT NULL AND remote_control_enabled IS NOT 0 ORDER BY updated_at DESC LIMIT 1'
+    const id = execFileSync('sqlite3', [...SQLITE_OPTIONS, join(home, db), sql], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    return ID.test(id) ? id : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * スマホの ChatGPT アプリで、このセッションを開く URL。
+ * セッションの ID が分からないときと、このマシンを ChatGPT アプリにつないでいないときは null。
+ * `hostId` の無い URL は、アプリの Codex の一覧までしか開かない
  */
 export function sessionUrl(env, input) {
   const id = input?.session_id ?? env?.[SESSION_ENV]
-  return typeof id === 'string' && /^[\w-]+$/.test(id) ? `https://chatgpt.com/codex/remote/thread/${id}` : null
+  if (typeof id !== 'string' || !ID.test(id)) return null
+  const host = remoteHostId(env)
+  return host ? `https://chatgpt.com/codex/remote/thread/${id}?hostId=${host}` : null
 }
 
 /** 常駐の `codex app-server` のコマンドラインか */

@@ -82,7 +82,10 @@
 - 出来事には、フックが呼ばれた時刻を付ける。バックエンドは、この時刻の順に反映する
 - セッションの名前は `~/.claude/sessions/*.json` から、ワークスペースの名前は `cmux workspace list --json` から取る
 - Codex は動いているセッションの一覧を残さないので、フックが `~/.cache/agent-notifier/sessions/codex/` に書く。どのエージェントの出来事にも、エージェントごとの生きているセッションを付けて送る。Codex のプロセスを見つけられなかったセッションは、終わりの出来事が届くまで（出来事が 7 日届かなければそこまで）、生きているものとして送る
-- Codex の通知には、ChatGPT アプリでセッションを開く URL（`https://chatgpt.com/codex/remote/thread/<セッションの ID>`）を付ける。文書には無い形で、Android の ChatGPT アプリが受け付ける URL の一覧から見つけた
+- ChatGPT アプリにつないであるマシンの Codex の通知には、アプリでセッションを開く URL（`https://chatgpt.com/codex/remote/thread/<セッションの ID>?hostId=<マシンの ID>`）を付ける
+    - 文書には無い形で、Android の ChatGPT アプリの中にある URL の定義から見つけた。`hostId` が無いと、アプリの Codex の一覧までしか開かない
+    - マシンの ID は、Codex の状態のデータベース（`~/.codex/state_<数字>.sqlite` の `remote_control_enrollments.environment_id`）から `sqlite3` コマンドで読む。読めないマシンでは URL を付けない
+    - ChatGPT アプリからマシンがオフラインに見えているあいだは、セッションの画面までは開くが、中身は読み込まれない
 - Codex が自分で使うセッション（入力の候補を作る、など）は、会話記録を残さない。フックの入力に会話記録のパスが無いセッションは、送らない
 - `codex exec` は、会話記録の 1 行目にある起動のしかた（`source`、`originator`）で見分けて、送らない。会話記録を読めないセッションは、人が向き合っているものとして送る
 - Antigravity（`agy`）は、入力を受け取った合図のフックが無いので、手番の最初のモデル呼び出しの前（`PreInvocation` の `invocationNum` が 0）を手番の始まりにする。手番の最後の発言と長さは、会話記録（`transcript.jsonl`）から読む。サブエージェントの会話（`rootConversationId` が違う）は、親の会話のセッションの中の出来事として扱う

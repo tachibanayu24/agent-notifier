@@ -83,7 +83,7 @@ test('エージェントが別のエージェントを起動していたら、�
   assert.equal(callingAgent(env, () => null), claude)
   // Claude Code から起動された Codex が呼んだときに、Claude Code のセッションを開かせない
   const got = buildHelp('理由', { agent: codex, env, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
-  assert.deepEqual([got.agent, got.session_id, got.url], ['codex', 'x1', 'https://chatgpt.com/codex/remote/thread/x1'])
+  assert.deepEqual([got.agent, got.session_id, got.url], ['codex', 'x1', null])
 })
 
 test('理由を付けて呼ぶと、バックエンドへ送り、届いた台数を答える', async (t) => {
