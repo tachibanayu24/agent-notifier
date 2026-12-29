@@ -42,6 +42,26 @@ test('確認待ちを、登録されているすべての端末へ送り、一�
   assert.deepEqual((await backend.get('/v1/sessions')).body.sessions.map((s: { session_id: string }) => s.session_id), ['s1'])
 })
 
+test('送り直された確認待ちは、通知を 2 回出さない', async (t) => {
+  const backend = start(t)
+  await backend.post('/v1/events', { ...wait, id: 'e1' })
+  const again = await backend.post('/v1/events', { ...wait, id: 'e1' })
+  assert.deepEqual([again.status, again.body.applied, again.body.notified], [200, false, false])
+  assert.equal(backend.sent.length, 1)
+})
+
+test('呼んだ側が応答を待たずに切断しても、最後まで処理する', async (t) => {
+  // フックは 4 秒で待つのをやめて送り直す。送り直しは重複として捨てるので、最初の処理が途中で止まると通知が失われる
+  const backend = start(t)
+  let answer = () => {}
+  backend.fcm = () => new Promise((resolve) => (answer = () => resolve(Response.json({}))))
+  const response = backend.post('/v1/events', wait)
+  while (backend.sent.length === 0) await new Promise(setImmediate)
+  assert.equal(backend.background.length, 1)
+  answer()
+  await Promise.all([response, ...backend.background])
+})
+
 test('端末が 1 台も無くても、出来事は反映する', async (t) => {
   const backend = start(t, { devices: [] })
   assert.deepEqual((await backend.post('/v1/events', wait)).body, { ok: true, state: 'waiting', applied: true, notified: true, pushed: 0 })

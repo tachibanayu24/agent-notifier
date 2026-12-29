@@ -22,6 +22,7 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 
 ```json
 {
+  "id": "出来事ごとの UUID",
   "machine": "MacBook",
   "agent": "claude",
   "session_id": "…",
@@ -37,8 +38,9 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 }
 ```
 
-`event` は `start`、`prompt`、`wait`、`resume`、`stop`、`fail`、`end`。`agent`、`at` と、`workspace` 以降は省ける。
+`event` は `start`、`prompt`、`wait`、`resume`、`stop`、`fail`、`end`。`id`、`agent`、`at` と、`workspace` 以降は省ける。
 
+- `id` は、出来事ごとの ID（64 文字まで）。送り直すときは同じ値にする。最後に反映した出来事と同じ ID の出来事は捨てる（`applied` が false になる）。省くと、`event` と `at` が同じものを送り直しとみなす
 - `at` は、出来事がフックの側で起きた時刻（ミリ秒）。同じセッションの出来事は、届いた順ではなくこの順に反映し、古いものは捨てる（応答の `applied` が false になる）。省くと、届いた時刻を使う。行の無いセッション（終わった、一覧から消した、まだ行ができていない）に届いた出来事の時刻は `absent_sessions` に 1 日残し、それより前の出来事で行を作らない
 - `alive` は、エージェントごとの、そのマシンで生きているセッションの ID。入っているエージェントの行のうち、一覧に無く、`at` より前の出来事しか届いていない行を消す。一覧が分からないエージェントは入れない
 - `url` は `https://` で始まるものだけを受け取る

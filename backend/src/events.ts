@@ -7,6 +7,8 @@ export type EventName = (typeof EVENTS)[number]
 export type State = 'working' | 'waiting' | 'idle'
 
 export interface HookEvent {
+  /** 出来事ごとの ID。送り直しでは同じ値が届く。送らない古いフックでは null */
+  id: string | null
   machine: string
   /** セッションを動かしているエージェント（`claude`、`codex` など）。フックの agents/ にある `id`。分からなければ null */
   agent: string | null
@@ -34,7 +36,7 @@ export const MIN_TURN_SECONDS = 60
 export const BODY_LIMIT = 300
 
 /** 項目ごとの長さの上限。FCM の data は全体で 4096 バイトまでなので、題と本文に入る項目を短く抑える */
-const LIMITS = { machine: 80, session_id: 200, cwd: 1000, workspace: 120, name: 120, url: 500, message: 4000 }
+const LIMITS = { id: 64, machine: 80, session_id: 200, cwd: 1000, workspace: 120, name: 120, url: 500, message: 4000 }
 /** 1 つのエージェントについて受け取る、生きているセッションの数の上限 */
 const MAX_ALIVE = 1000
 
@@ -82,6 +84,7 @@ export function parseEvent(body: unknown): HookEvent | null {
   const event = EVENTS.find((e) => e === b.event)
   if (!machine || !session_id || !cwd || !event) return null
   return {
+    id: text(b.id, LIMITS.id),
     machine,
     agent: agentId(b.agent),
     session_id,

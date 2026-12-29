@@ -11,9 +11,11 @@ function database(): Database & { rows(): { session_id: string; state: string; a
 }
 
 const event = (session_id: string, name: HookEvent['event'], at: number, extra: Partial<HookEvent> = {}): HookEvent => ({
-  machine: 'MacBook', agent: 'claude', session_id, event: name, at, cwd: '/x', workspace: 'W', name: null, url: null,
+  id: null, machine: 'MacBook', agent: 'claude', session_id, event: name, at, cwd: '/x', workspace: 'W', name: null, url: null,
   message: null, turn_seconds: null, alive: null, ...extra,
 })
+/** 送り直しのテストのために、ID を付けた出来事 */
+const withId = (id: string, e: HookEvent): HookEvent => ({ ...e, id })
 const states = (db: ReturnType<typeof database>) => Object.fromEntries(db.rows().map((r) => [r.session_id, r.state]))
 
 test('出来事で、セッションの行を作り、状態を変え、終わったら消す', async () => {
@@ -95,6 +97,24 @@ test('送り直された同じ出来事は、反映しない', async () => {
   // 終わりの送り直しも同じ
   assert.equal((await applyEvent(db, event('a', 'end', 3), 100)).applied, true)
   assert.equal((await applyEvent(db, event('a', 'end', 3), 100)).applied, false)
+})
+
+test('ID の付いた出来事は、ID が同じときだけ送り直しとみなす', async () => {
+  const db = database()
+  assert.equal((await applyEvent(db, withId('e1', event('a', 'wait', 2)), 100)).applied, true)
+  assert.deepEqual(await applyEvent(db, withId('e1', event('a', 'wait', 2)), 200), { state: null, applied: false, changed: false, ended: [] })
+  // 並んで動くフックは、同じミリ秒に別の確認待ちを送ることがある
+  assert.equal((await applyEvent(db, withId('e2', event('a', 'wait', 2)), 100)).applied, true)
+  // 再開も、ID を残す
+  assert.equal((await applyEvent(db, withId('e3', event('a', 'resume', 3)), 100)).applied, true)
+  assert.equal((await applyEvent(db, withId('e3', event('a', 'resume', 3)), 100)).applied, false)
+})
+
+test('時刻の無い出来事も、ID があれば送り直しを見分ける', async () => {
+  const db = database()
+  const wait = withId('e1', event('a', 'wait', 0, { at: null }))
+  assert.equal((await applyEvent(db, wait, 100)).applied, true)
+  assert.equal((await applyEvent(db, wait, 200)).applied, false)
 })
 
 test('終わったセッションの記録は、1 日たったら消す', async () => {

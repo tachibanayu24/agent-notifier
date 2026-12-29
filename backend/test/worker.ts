@@ -28,7 +28,9 @@ export function start(t: TestContext, { devices = ['phone'] }: { devices?: strin
   const db = memoryDatabase()
   for (const token of devices) db.query('INSERT INTO devices (id, fcm_token, name, registered_at) VALUES (?, ?, ?, 0)', token, token, token)
   const sent: Sent[] = []
-  const backend = { db, sent, fcm: ok, request, get, post, cron }
+  /** Worker が waitUntil に渡した処理 */
+  const background: Promise<unknown>[] = []
+  const backend = { db, sent, background, fcm: ok, request, get, post, cron }
 
   t.mock.method(console, 'error', () => {})
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -44,7 +46,6 @@ export function start(t: TestContext, { devices = ['phone'] }: { devices?: strin
     FCM_PROJECT_ID: 'p',
     FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({ client_email: 'a@example.com', private_key: privateKey }),
   } as never
-  const background: Promise<unknown>[] = []
   const ctx = { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException() {} } as never
 
   async function request(method: string, path: string, body?: unknown, authorization: string | null = `Bearer ${SECRET}`) {

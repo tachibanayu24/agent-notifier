@@ -230,6 +230,7 @@ test('手番の終わりには、かかった秒数、最後の発言、開く�
   const env = { CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X' }
   const got = buildEvent('stop', input, {
     agent: claude,
+    id: 'e1',
     at: NOW,
     env,
     config: { AGENT_NOTIFIER_MACHINE: 'MacBook' },
@@ -240,14 +241,14 @@ test('手番の終わりには、かかった秒数、最後の発言、開く�
     alive: { claude: ['s1'] },
   })
   assert.deepEqual(got, {
-    machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'stop', at: NOW, cwd: '/x/factory', workspace: 'Factory kitting',
+    id: 'e1', machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'stop', at: NOW, cwd: '/x/factory', workspace: 'Factory kitting',
     name: '通知の実装', url: 'https://claude.ai/code/session_01X', message: '終わりました', turn_seconds: 600, alive: { claude: ['s1'] },
   })
 })
 
 test('Remote Control につながっていなければ、開く先を付けない', () => {
   const got = buildEvent('wait', { session_id: 's1', cwd: '/x' }, {
-    agent: claude, at: NOW, env: {}, config: { AGENT_NOTIFIER_MACHINE: 'm' }, name: null, workspace: null, alive: {},
+    agent: claude, id: 'e1', at: NOW, env: {}, config: { AGENT_NOTIFIER_MACHINE: 'm' }, name: null, workspace: null, alive: {},
     message: '許可が要ります', seconds: null,
   })
   assert.equal(got.url, null)
@@ -483,21 +484,28 @@ test('通知の本文を、絵文字の途中で切らない', () => {
   assert.equal(clip('a😀', 3), 'a😀')
 })
 
-test('つながらなかった確認待ちは、もう一度送る', async (t) => {
-  let calls = 0
+test('届かなかった確認待ちは、同じ ID を付けてもう一度送る', async (t) => {
+  const ids = []
   const server = createServer((req, res) => {
-    req.resume()
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
     req.on('end', () => {
-      calls++
-      res.statusCode = calls === 1 ? 500 : 200
+      ids.push(JSON.parse(body).id)
+      res.statusCode = ids.length === 1 ? 500 : 200
       res.end('{}')
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.after(() => server.close())
   configure(tmp, `http://127.0.0.1:${server.address().port}`)
-  await runHook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'm' }, tmp)
-  assert.equal(calls, 2)
+  const wait = { hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'm' }
+  await runHook(wait, tmp)
+  assert.equal(ids.length, 2)
+  assert.match(ids[0], /^[0-9a-f-]{36}$/)
+  assert.equal(ids[1], ids[0])
+  // 別の出来事には、別の ID を付ける
+  await runHook(wait, tmp)
+  assert.notEqual(ids[2], ids[0])
 })
 
 test('設定のディレクトリを使い分けていても、ほかのディレクトリのセッションを生きているものとして送る', async (t) => {

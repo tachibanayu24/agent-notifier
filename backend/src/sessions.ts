@@ -50,6 +50,8 @@ const ids = (result: { results?: unknown[] } | undefined): string[] =>
 export async function applyEvent(db: Database, event: HookEvent, now: number): Promise<Applied> {
   const at = event.at ?? now
   const state = stateAfter(event.event)
+  // ID を送らない古いフックの出来事は、種類と時刻が同じなら送り直しとみなす
+  const id = event.id ?? `${event.event}:${at}`
   /** 行の無いセッションに、この時刻までの出来事が届いたことを残す */
   const absent = (select: string, ...values: unknown[]) =>
     db
@@ -62,7 +64,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
   // 前の内容の読み取りも、書き込みと同じバッチ（1 つのトランザクション）に入れる。
   // 別々に読むと、同時に届いた出来事どうしで、変わったかどうかを見誤る
   const writes: Statement[] = [
-    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine, event_at FROM sessions WHERE session_id = ?').bind(event.session_id),
+    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine, event_id FROM sessions WHERE session_id = ?').bind(event.session_id),
   ]
   if (state === null) {
     writes.push(
@@ -74,10 +76,10 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
     writes.push(
       db
         .prepare(
-          `UPDATE sessions SET state = ?3, since = CASE WHEN state = ?3 THEN since ELSE ?4 END, updated_at = ?4, event_at = ?2
+          `UPDATE sessions SET state = ?3, since = CASE WHEN state = ?3 THEN since ELSE ?4 END, updated_at = ?4, event_at = ?2, event_id = ?5
            WHERE session_id = ?1 AND event_at <= ?2 RETURNING session_id`,
         )
-        .bind(event.session_id, at, state, now),
+        .bind(event.session_id, at, state, now, id),
       // 行がまだ無いとき（その前の出来事が届いていない）も、再開より前の確認待ちが後から届いたら反映しない
       absent('SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)', event.session_id, at),
     )
@@ -86,19 +88,20 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
       db
         .prepare(
           // ワークスペースの名前は、急いで送る出来事（本人が止めたとき）には付いてこない。そのときは前の名前を残す
-          `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10
+          `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at, event_id)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11
            WHERE NOT EXISTS (SELECT 1 FROM absent_sessions WHERE session_id = ?1 AND event_at >= ?10)
            ON CONFLICT(session_id) DO UPDATE SET
              machine = excluded.machine, agent = excluded.agent,
              workspace = COALESCE(excluded.workspace, sessions.workspace), name = excluded.name,
              cwd = excluded.cwd, url = excluded.url, updated_at = excluded.updated_at, event_at = excluded.event_at,
+             event_id = excluded.event_id,
              since = CASE WHEN sessions.state = excluded.state THEN sessions.since ELSE excluded.since END,
              state = excluded.state
            WHERE excluded.event_at >= sessions.event_at
            RETURNING session_id`,
         )
-        .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at),
+        .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at, id),
     )
   }
 
@@ -137,9 +140,9 @@ export async function applyEvent(db: Database, event: HookEvent, now: number): P
 
   const results = await db.batch(writes)
   type Shown = Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine'>
-  const current = ((results[0]?.results ?? [])[0] as (Shown & { event_at: number }) | undefined) ?? null
+  const current = ((results[0]?.results ?? [])[0] as (Shown & { event_id: string | null }) | undefined) ?? null
   // フックは、応答を受け取れなかった出来事を送り直す。同じ出来事を 2 回反映して、通知を 2 回出さない
-  const repeated = current !== null && current.event_at === at && current.state === state
+  const repeated = current !== null && current.event_id === id
   const applied = ids(results[1]).length > 0 && !repeated
   const ended = [...(state === null && applied ? [event.session_id] : []), ...removals.flatMap((i) => ids(results[i]))]
   const shown = (row: Shown) => JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine])
