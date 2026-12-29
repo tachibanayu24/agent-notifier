@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { claude } from '../agents/claude.mjs'
 import { codex } from '../agents/codex.mjs'
 import { callingAgent } from '../agents/index.mjs'
-import { buildHelp } from '../lib.mjs'
+import { buildCall } from '../lib.mjs'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notify.mjs')
 
@@ -53,7 +53,7 @@ function run(args, extraEnv = {}, cli = CLI) {
 
 test('呼ぶ内容に、マシン、場所、セッション、開く先を入れる', () => {
   const env = { CLAUDE_CODE_SESSION_ID: 's1', CLAUDE_CODE_BRIDGE_SESSION_ID: 'session_01X' }
-  assert.deepEqual(buildHelp('理由', { agent: claude, env, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x/factory', workspace: 'Factory' }), {
+  assert.deepEqual(buildCall('理由', { agent: claude, env, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x/factory', workspace: 'Factory' }), {
     machine: 'mini',
     agent: 'claude',
     cwd: '/x/factory',
@@ -65,7 +65,7 @@ test('呼ぶ内容に、マシン、場所、セッション、開く先を入�
 })
 
 test('セッションの外から呼んだときは、セッションと開く先を付けない', () => {
-  const got = buildHelp('理由', { agent: null, env: {}, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
+  const got = buildCall('理由', { agent: null, env: {}, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
   assert.equal(got.agent, null)
   assert.equal(got.session_id, null)
   assert.equal(got.url, null)
@@ -84,7 +84,7 @@ test('エージェントが別のエージェントを起動していたら、�
   assert.equal(callingAgent(env, () => ({ command: 'claude' })), claude)
   assert.equal(callingAgent(env, () => null), claude)
   // Claude Code から起動された Codex が呼んだときに、Claude Code のセッションを開かせない
-  const got = buildHelp('理由', { agent: codex, env, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
+  const got = buildCall('理由', { agent: codex, env, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
   assert.deepEqual([got.agent, got.session_id, got.url], ['codex', 'x1', null])
 })
 
@@ -103,6 +103,15 @@ test('理由を付けて呼ぶと、バックエンドへ送り、届いた台�
   ])
 })
 
+test('知らせは、同じ内容を /v1/note へ送る', async (t) => {
+  const { received, url } = await backend(t)
+  configure(url)
+  const got = await run(['note', 'アップロードが終わりました'], { CLAUDE_CODE_SESSION_ID: 's1' })
+  assert.equal(got.code, 0, got.stderr)
+  assert.match(got.stdout, /通知を送りました（1 台）/)
+  assert.deepEqual(received.map((r) => [r.path, r.body.session_id, r.body.message]), [['/v1/note', 's1', 'アップロードが終わりました']])
+})
+
 test('PATH に置いたリンクから呼んでも動く', async (t) => {
   const { received, url } = await backend(t)
   configure(url)
@@ -116,7 +125,7 @@ test('PATH に置いたリンクから呼んでも動く', async (t) => {
 test('理由が無い、知らない命令のときは、送らずに使い方を出して失敗する', async (t) => {
   const { received, url } = await backend(t)
   configure(url)
-  for (const args of [[], ['help'], ['help', '  '], ['done', '理由']]) {
+  for (const args of [[], ['help'], ['help', '  '], ['note'], ['done', '理由']]) {
     const got = await run(args)
     assert.equal(got.code, 1, args.join(' '))
     assert.match(got.stderr, /使い方/)

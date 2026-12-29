@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp, stateAfter, type HelpRequest, type HookEvent, clip } from '../src/events.ts'
+import { callNotification, notificationFor, orderSessions, parseEvent, parseCall, stateAfter, type CallRequest, type HookEvent, clip } from '../src/events.ts'
 
 const base: HookEvent = {
   id: null,
@@ -141,7 +141,7 @@ test('開かせる URL は https だけを通す', () => {
   for (const url of ['http://example.test/', 'intent://x#Intent;end', 'javascript:alert(1)', 'https://a b']) {
     assert.equal(parseEvent({ ...raw, url })?.url, null, url)
   }
-  assert.equal(parseHelp({ machine: 'm', cwd: '/x', message: '理由', url: 'file:///etc/passwd' })?.url, null)
+  assert.equal(parseCall({ machine: 'm', cwd: '/x', message: '理由', url: 'file:///etc/passwd' })?.url, null)
 })
 
 test('失敗で止まった手番は、短くても、対応が要るものとして知らせる', () => {
@@ -153,7 +153,9 @@ test('失敗で止まった手番は、短くても、対応が要るものと�
   assert.equal(notificationFor({ ...base, event: 'fail', message: null }, 1)?.body, 'FAIL')
 })
 
-const help: HelpRequest = {
+const helpNotification = (c: CallRequest, machineCount: number) => callNotification('help', c, machineCount, 'n1')
+
+const help: CallRequest = {
   machine: 'mini',
   agent: null,
   cwd: '/somewhere/factory',
@@ -184,18 +186,31 @@ test('セッションの外から呼んだときは、マシンと場所でま�
   assert.equal(got.url, '')
 })
 
+test('知らせは、確認待ちと同じ目立たせ方で出し、1 つずつ別のまとまりにする', () => {
+  assert.deepEqual(callNotification('note', help, 1, 'n1'), {
+    kind: 'wait',
+    title: '📣 [NOTE] Factory kitting',
+    body: '本番の DB に書く許可が要ります',
+    url: 'https://claude.ai/code/session_01X',
+    session_id: 'note:n1',
+  })
+  // 同じセッションの確認待ち（まとまりはセッションの ID）と重ならないので、手番が終わっても消えず、上書きもしない
+  assert.notEqual(callNotification('note', help, 1, 'n1').session_id, callNotification('note', help, 1, 'n2').session_id)
+  assert.equal(callNotification('note', { ...help, session_id: null }, 2, 'n1').title, '📣 [NOTE] Factory kitting · mini')
+})
+
 test('本人を呼ぶ通知の本文は、長ければ切る', () => {
   assert.equal(helpNotification({ ...help, message: 'あ'.repeat(400) }, 1).body.length, 300)
 })
 
 test('呼ぶ内容は、マシン、場所、理由がそろっているものだけ受け取る', () => {
-  assert.deepEqual(parseHelp({ machine: 'mini', cwd: '/x', message: '理由' }), {
+  assert.deepEqual(parseCall({ machine: 'mini', cwd: '/x', message: '理由' }), {
     machine: 'mini', agent: null, cwd: '/x', message: '理由', workspace: null, session_id: null, url: null,
   })
-  assert.equal(parseHelp({ machine: 'mini', cwd: '/x' }), null)
-  assert.equal(parseHelp({ machine: 'mini', cwd: '/x', message: '  \n ' }), null)
-  assert.equal(parseHelp({ cwd: '/x', message: '理由' }), null)
-  assert.equal(parseHelp(null), null)
+  assert.equal(parseCall({ machine: 'mini', cwd: '/x' }), null)
+  assert.equal(parseCall({ machine: 'mini', cwd: '/x', message: '  \n ' }), null)
+  assert.equal(parseCall({ cwd: '/x', message: '理由' }), null)
+  assert.equal(parseCall(null), null)
 })
 
 test('エージェントの名前は形だけを見て受け取り、通知に付ける', () => {
@@ -209,10 +224,10 @@ test('エージェントの名前は形だけを見て受け取り、通知に�
 })
 
 test('呼び出しにも、呼んだエージェントを付ける', () => {
-  const help = parseHelp({ machine: 'm', cwd: '/x', message: '理由', agent: 'codex' })!
+  const help = parseCall({ machine: 'm', cwd: '/x', message: '理由', agent: 'codex' })!
   assert.equal(help.agent, 'codex')
   assert.equal(helpNotification(help, 1).agent, 'codex')
-  assert.equal('agent' in helpNotification(parseHelp({ machine: 'm', cwd: '/x', message: '理由' })!, 1), false)
+  assert.equal('agent' in helpNotification(parseCall({ machine: 'm', cwd: '/x', message: '理由' })!, 1), false)
 })
 
 test('長い文字列を、絵文字の途中で切らない', () => {
@@ -231,7 +246,7 @@ test('セッションの ID は、フックと同じ形のものだけを受け�
   for (const session_id of ['a,b', 'machine:mini', 'usage:claude:5h', 'a b', 'あ']) {
     assert.equal(parseEvent({ machine: 'm', session_id, event: 'stop', cwd: '/x' }), null, session_id)
     // 呼び出しは、セッションの外から呼ばれたものとして出す
-    assert.equal(parseHelp({ machine: 'm', session_id, cwd: '/x', message: '理由' })?.session_id, null, session_id)
+    assert.equal(parseCall({ machine: 'm', session_id, cwd: '/x', message: '理由' })?.session_id, null, session_id)
   }
   assert.equal(parseEvent({ machine: 'm', session_id: '0f3c_9e-3a', event: 'stop', cwd: '/x' })?.session_id, '0f3c_9e-3a')
 })
@@ -245,14 +260,14 @@ test('項目がどれも上限まで長くても、FCM の上限（4096 バイ�
   for (const workspace of [long, null]) {
     const event = parseEvent({ ...raw, workspace, session_id: 's'.repeat(200) })!
     assert.ok(size(notificationFor(event, 2)!) <= 4096)
-    for (const session_id of ['s'.repeat(200), null]) assert.ok(size(helpNotification(parseHelp({ ...raw, workspace, session_id })!, 2)) <= 4096)
+    for (const session_id of ['s'.repeat(200), null]) assert.ok(size(helpNotification(parseCall({ ...raw, workspace, session_id })!, 2)) <= 4096)
   }
   // 日本語の URL は、1 文字が 3 バイトになる
   assert.equal(parseEvent({ ...raw, session_id: 's', url: 'https://example.com/あ' })?.url, null)
 })
 
 test('長いディレクトリからの呼び出しも、場所ごとに分ける', () => {
-  const of = (cwd: string) => helpNotification(parseHelp({ machine: 'm', cwd, message: '理由' })!, 1).session_id
+  const of = (cwd: string) => helpNotification(parseCall({ machine: 'm', cwd, message: '理由' })!, 1).session_id
   assert.notEqual(of(`/${'x'.repeat(500)}/a`), of(`/${'x'.repeat(500)}/b`))
   // 末尾が同じ、別の worktree
   assert.notEqual(of(`/a/${'x'.repeat(500)}`), of(`/b/${'x'.repeat(500)}`))

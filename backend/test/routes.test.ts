@@ -9,7 +9,7 @@ const usage = (used: number) => ({ accounts: [{ name: 'claude', windows: [{ labe
 test('共有シークレットが無い、違うときは、何も読ませず、書かせない', async (t) => {
   const backend = start(t)
   const routes = [
-    ['POST', '/v1/devices/register'], ['POST', '/v1/events'], ['POST', '/v1/help'], ['GET', '/v1/sessions'],
+    ['POST', '/v1/devices/register'], ['POST', '/v1/events'], ['POST', '/v1/help'], ['POST', '/v1/note'], ['GET', '/v1/sessions'],
     ['POST', '/v1/usage'], ['GET', '/v1/usage'], ['POST', '/v1/heartbeat'], ['DELETE', '/v1/heartbeat/mini'],
   ] as const
   for (const [method, path] of routes) {
@@ -28,7 +28,7 @@ test('生きているかの確認は、認証なしで答える', async (t) => {
 
 test('形の合わない本文は 400 で断る', async (t) => {
   const backend = start(t)
-  for (const path of ['/v1/devices/register', '/v1/events', '/v1/help', '/v1/usage', '/v1/heartbeat']) {
+  for (const path of ['/v1/devices/register', '/v1/events', '/v1/help', '/v1/note', '/v1/usage', '/v1/heartbeat']) {
     for (const body of ['not json', 'null', '{}']) assert.equal((await backend.post(path, body)).status, 400, `${path} ${body}`)
   }
 })
@@ -73,6 +73,19 @@ test('呼び出しは、届いた台数を答える（0 台なら、呼んだ側
   assert.deepEqual((await start(t).post('/v1/help', help)).body, { ok: true, pushed: 1 })
   t.mock.restoreAll()
   assert.deepEqual((await start(t, { devices: [] }).post('/v1/help', help)).body, { ok: true, pushed: 0 })
+})
+
+test('知らせは、1 つずつ別のまとまりで、確認待ちと同じ目立たせ方で送る', async (t) => {
+  const backend = start(t)
+  const note = { machine: 'mini', session_id: 's1', cwd: '/x/factory', message: 'アップロードが終わりました' }
+  assert.deepEqual((await backend.post('/v1/note', note)).body, { ok: true, pushed: 1 })
+  assert.deepEqual((await backend.post('/v1/note', note)).body, { ok: true, pushed: 1 })
+  const [first, second] = backend.sent.map((m) => m.data)
+  assert.deepEqual([first?.kind, first?.title, first?.body], ['wait', '📣 [NOTE] factory', 'アップロードが終わりました'])
+  assert.match(first?.session_id ?? '', /^note:[\w-]+$/)
+  assert.notEqual(first?.session_id, second?.session_id)
+  // セッションの状態は変えない
+  assert.deepEqual(backend.db.query('SELECT * FROM sessions'), [])
 })
 
 test('FCM が無効と答えた端末だけを消す', async (t) => {

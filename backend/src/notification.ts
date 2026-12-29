@@ -1,7 +1,7 @@
 /** 端末に出す通知。FCM の data メッセージ（`type: notify`）の中身になる */
 export interface Notification {
   /**
-   * `done` は済んだもの、`wait` は対応が要るもの、`help` は LLM が本人を呼んだもの。
+   * `done` は済んだもの、`wait` は対応が要るものと LLM からの知らせ、`help` は LLM が本人を呼んだもの。
    * 端末は種類ごとに目立たせ方を変え、`done` が届くと同じまとまりの `wait` を消す（`help` は消さない）
    */
   kind: 'done' | 'wait' | 'help'
