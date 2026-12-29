@@ -102,6 +102,8 @@ export function isHeadless(transcriptPath) {
 }
 
 const ID = /^[\w-]+$/
+// 本人の `~/.sqliterc` で出力の形が変わらないようにする
+const SQLITE_OPTIONS = ['-readonly', '-init', '/dev/null', '-batch', '-noheader', '-list']
 
 /**
  * このマシンを ChatGPT アプリにつないだときの ID（アプリの URL の `hostId`）。つないでいなければ null。
@@ -117,7 +119,7 @@ export function remoteHostId(env) {
       .sort((a, b) => parseInt(b.slice(6), 10) - parseInt(a.slice(6), 10))[0]
     if (!db) return null
     const sql = 'SELECT environment_id FROM remote_control_enrollments WHERE environment_id IS NOT NULL ORDER BY updated_at DESC LIMIT 1'
-    const id = execFileSync('sqlite3', ['-readonly', join(home, db), sql], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    const id = execFileSync('sqlite3', [...SQLITE_OPTIONS, join(home, db), sql], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
     return ID.test(id) ? id : null
   } catch {
     return null
