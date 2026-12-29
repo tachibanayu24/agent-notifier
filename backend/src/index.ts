@@ -1,12 +1,12 @@
 import { Hono } from 'hono'
-import { bearerAuth } from './auth'
-import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp } from './events'
-import { FcmInvalidTokenError, sendFcm, type FcmEnv, type FcmPriority } from './fcm'
-import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat'
-import { messagesFor } from './messages'
-import type { Notification } from './notification'
-import { applyEvent, sweep, type SessionRow } from './sessions'
-import { parseUsage, usageAlerts, withoutUnsent, type Alerted } from './usage'
+import { bearerAuth } from './auth.ts'
+import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp } from './events.ts'
+import { FcmInvalidTokenError, sendFcm, type FcmEnv, type FcmPriority } from './fcm.ts'
+import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat.ts'
+import { messagesFor } from './messages.ts'
+import type { Notification } from './notification.ts'
+import { applyEvent, sweep, type SessionRow } from './sessions.ts'
+import { parseUsage, usageAlerts, withoutUnsent, type Alerted } from './usage.ts'
 
 type Bindings = FcmEnv & { DB: D1Database; SHARED_SECRET: string }
 

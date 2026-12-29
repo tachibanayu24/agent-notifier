@@ -110,6 +110,6 @@ npm run deploy
 ## 確かめる
 
 ```sh
-npm test           # 判断の部分（src/events.ts、src/usage.ts、src/heartbeat.ts）と、D1 に反映する部分（src/sessions.ts。メモリ上の SQLite で動かす）のテスト
+npm test           # 判断の部分（src/events.ts、src/usage.ts、src/heartbeat.ts）、D1 に反映する部分（src/sessions.ts）、ルート（src/index.ts）のテスト。D1 はメモリ上の SQLite、FCM は偽の応答で動かす
 npm run typecheck
 ```

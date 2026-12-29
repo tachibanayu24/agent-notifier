@@ -1,24 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import type { HookEvent } from '../src/events.ts'
-import { applyEvent, sweep, type Database, type Statement } from '../src/sessions.ts'
+import { applyEvent, sweep, type Database } from '../src/sessions.ts'
+import { memoryDatabase } from './database.ts'
 
-/** D1 と同じ形で使える、メモリ上の SQLite。マイグレーションを順に当てる */
+/** セッションの行をまとめて読める、メモリ上の D1 */
 function database(): Database & { rows(): { session_id: string; state: string; agent: string | null; workspace: string | null }[] } {
-  const sqlite = new DatabaseSync(':memory:')
-  const dir = new URL('../migrations/', import.meta.url)
-  for (const file of readdirSync(dir).sort()) sqlite.exec(readFileSync(new URL(file, dir), 'utf8'))
-  const statement = (sql: string, values: unknown[] = []): Statement & { all(): unknown[] } => ({
-    bind: (...next) => statement(sql, next),
-    all: () => sqlite.prepare(sql).all(...(values as never[])),
-  })
-  return {
-    prepare: (sql) => statement(sql),
-    batch: async (statements) => statements.map((s) => ({ results: (s as ReturnType<typeof statement>).all() })),
-    rows: () => sqlite.prepare('SELECT session_id, state, agent, workspace FROM sessions ORDER BY session_id').all().map((r) => ({ ...r })) as never,
-  }
+  const db = memoryDatabase()
+  return { ...db, rows: () => db.query('SELECT session_id, state, agent, workspace FROM sessions ORDER BY session_id') as never }
 }
 
 const event = (session_id: string, name: HookEvent['event'], at: number, extra: Partial<HookEvent> = {}): HookEvent => ({

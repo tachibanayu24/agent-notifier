@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { failure, start } from './worker.ts'
+
+const MIN = 60_000
+const wait = { machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'wait', at: 10, cwd: '/x/factory', message: '許可が要ります' }
+const usage = (used: number) => ({ accounts: [{ name: 'claude', windows: [{ label: '5h', used, resets_at: Date.now() + 60 * MIN }] }] })
+
+test('共有シークレットが無い、違うときは、何も読ませず、書かせない', async (t) => {
+  const backend = start(t)
+  const routes = [
+    ['POST', '/v1/devices/register'], ['POST', '/v1/events'], ['POST', '/v1/help'], ['GET', '/v1/sessions'],
+    ['POST', '/v1/usage'], ['GET', '/v1/usage'], ['POST', '/v1/heartbeat'], ['DELETE', '/v1/heartbeat/mini'],
+  ] as const
+  for (const [method, path] of routes) {
+    for (const authorization of [null, '', 'Bearer ', 'Bearer wrong', 's3cret', 'Basic s3cret']) {
+      const got = await backend.request(method, path, method === 'POST' ? wait : undefined, authorization)
+      assert.deepEqual(got, { status: 401, body: { error: 'unauthorized' } }, `${method} ${path} ${authorization}`)
+    }
+  }
+  assert.deepEqual(backend.db.query('SELECT * FROM sessions'), [])
+  assert.deepEqual(backend.sent, [])
+})
+
+test('生きているかの確認は、認証なしで答える', async (t) => {
+  assert.equal((await start(t).request('GET', '/health', undefined, null)).status, 200)
+})
+
+test('形の合わない本文は 400 で断る', async (t) => {
+  const backend = start(t)
+  for (const path of ['/v1/devices/register', '/v1/events', '/v1/help', '/v1/usage', '/v1/heartbeat']) {
+    for (const body of ['not json', 'null', '{}']) assert.equal((await backend.post(path, body)).status, 400, `${path} ${body}`)
+  }
+})
+
+test('確認待ちを、登録されているすべての端末へ送り、一覧に出す', async (t) => {
+  const backend = start(t, { devices: ['phone', 'tablet'] })
+  const got = await backend.post('/v1/events', wait)
+  assert.deepEqual(got.body, { ok: true, state: 'waiting', applied: true, notified: true, pushed: 2 })
+  assert.deepEqual(backend.sent.map((m) => m.token).sort(), ['phone', 'tablet'])
+  assert.equal(backend.sent[0]?.data.title, '✋ [WAIT] factory')
+  assert.deepEqual((await backend.get('/v1/sessions')).body.sessions.map((s: { session_id: string }) => s.session_id), ['s1'])
+})
+
+test('端末が 1 台も無くても、出来事は反映する', async (t) => {
+  const backend = start(t, { devices: [] })
+  assert.deepEqual((await backend.post('/v1/events', wait)).body, { ok: true, state: 'waiting', applied: true, notified: true, pushed: 0 })
+  assert.equal((await backend.get('/v1/sessions')).body.sessions.length, 1)
+})
+
+test('呼び出しは、届いた台数を答える（0 台なら、呼んだ側が失敗として扱う）', async (t) => {
+  const help = { machine: 'mini', cwd: '/x', message: '許可が要ります' }
+  assert.deepEqual((await start(t).post('/v1/help', help)).body, { ok: true, pushed: 1 })
+  t.mock.restoreAll()
+  assert.deepEqual((await start(t, { devices: [] }).post('/v1/help', help)).body, { ok: true, pushed: 0 })
+})
+
+test('FCM が無効と答えた端末だけを消す', async (t) => {
+  const backend = start(t, { devices: ['gone', 'busy', 'phone'] })
+  backend.fcm = ({ token }) => (token === 'gone' ? failure(404, 'UNREGISTERED') : token === 'busy' ? failure(503) : Response.json({}))
+  assert.equal((await backend.post('/v1/events', wait)).body.pushed, 1)
+  assert.deepEqual(backend.db.query('SELECT id FROM devices ORDER BY id'), [{ id: 'busy' }, { id: 'phone' }])
+})
+
+test('同じトークンの端末を登録し直したら、古い行を残さない', async (t) => {
+  const backend = start(t, { devices: [] })
+  await backend.post('/v1/devices/register', { device_id: 'a', fcm_token: 'token', name: 'Pixel' })
+  await backend.post('/v1/devices/register', { device_id: 'b', fcm_token: 'token', name: 'Pixel' })
+  assert.deepEqual(backend.db.query('SELECT id, fcm_token FROM devices'), [{ id: 'b', fcm_token: 'token' }])
+})
+
+test('利用枠の通知は、1 台にも送れなければ、次に数字が届いたときに送り直す', async (t) => {
+  const backend = start(t, { devices: [] })
+  const body = usage(91)
+  assert.deepEqual((await backend.post('/v1/usage', body)).body, { ok: true, changed: true, notified: 0 })
+  await backend.post('/v1/devices/register', { device_id: 'phone', fcm_token: 'phone' })
+  assert.deepEqual((await backend.post('/v1/usage', body)).body, { ok: true, changed: false, notified: 1 })
+  assert.deepEqual((await backend.post('/v1/usage', body)).body, { ok: true, changed: false, notified: 0 })
+  assert.deepEqual((await backend.get('/v1/usage')).body.accounts[0].windows[0].used, 91)
+})
+
+test('途絶えは、1 台にも送れなければ、次の見回りで送り直す', async (t) => {
+  const backend = start(t, { devices: [] })
+  const seenAt = Date.now() - 20 * MIN
+  backend.db.query('INSERT INTO heartbeats (machine, seen_at) VALUES (?, ?)', 'mini', seenAt)
+  await backend.cron()
+  assert.deepEqual(backend.db.query('SELECT alerted_at FROM heartbeats'), [{ alerted_at: null }])
+  await backend.post('/v1/devices/register', { device_id: 'phone', fcm_token: 'phone' })
+  await backend.cron()
+  await backend.cron()
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[DOWN] mini'])
+})
+
+test('途絶えを通知したマシンのハートビートが戻ったら、1 回だけ通知する', async (t) => {
+  const backend = start(t)
+  assert.deepEqual((await backend.post('/v1/heartbeat', { machine: 'mini' })).body, { ok: true, recovered: false })
+  backend.db.query('UPDATE heartbeats SET seen_at = ?', Date.now() - 20 * MIN)
+  await backend.cron()
+  assert.deepEqual((await backend.post('/v1/heartbeat', { machine: 'mini' })).body, { ok: true, recovered: true })
+  assert.deepEqual((await backend.post('/v1/heartbeat', { machine: 'mini' })).body, { ok: true, recovered: false })
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[DOWN] mini', '[UP] mini'])
+})
+
+test('見張りから外したマシンは、途絶えても通知しない', async (t) => {
+  const backend = start(t)
+  backend.db.query('INSERT INTO heartbeats (machine, seen_at) VALUES (?, 0)', 'mini')
+  assert.deepEqual((await backend.request('DELETE', '/v1/heartbeat/mini')).body, { ok: true, removed: true })
+  assert.deepEqual((await backend.request('DELETE', '/v1/heartbeat/mini')).body, { ok: true, removed: false })
+  await backend.cron()
+  assert.deepEqual(backend.sent, [])
+})
