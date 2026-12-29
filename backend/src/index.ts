@@ -6,7 +6,8 @@ import { messagesFor, type Message } from './messages.ts'
 import type { Notification } from './notification.ts'
 import { notify, push, retrySoon, waitFor, type Delivery, type PushEnv } from './push.ts'
 import { applyEvent, isLatest, keepUnsent, sweep, type SessionRow, type Unsent } from './sessions.ts'
-import { parseUsage, usageAlerts, withoutUnsent, type Alerted } from './usage.ts'
+import { claimAlerts, releaseUnsent } from './usage-record.ts'
+import { parseUsage } from './usage.ts'
 
 type Bindings = PushEnv & { SHARED_SECRET: string }
 
@@ -115,31 +116,12 @@ app.get('/v1/sessions', async (c) => {
 app.post('/v1/usage', async (c) => {
   const accounts = parseUsage(await c.req.json().catch(() => null))
   if (!accounts) return c.json({ error: 'invalid usage' }, 400)
-  const json = JSON.stringify(accounts)
-  const current = await c.env.DB.prepare('SELECT accounts, alerted FROM usage WHERE id = 1').first<{
-    accounts: string
-    alerted: string
-  }>()
-  const now = Date.now()
-  const before = current ? (JSON.parse(current.alerted) as Alerted) : {}
-  const { alerts, alerted } = usageAlerts(before, accounts, now)
-  // 内容が変わっていなければ書かない。D1 の書き込みを増やさないため。
-  // 前に 1 台にも送れなかった通知があるときは、同じ内容でも、もう一度送る
-  if (current?.accounts === json && alerts.length === 0) return c.json({ ok: true, changed: false, notified: 0 })
-  // 先に通知する。1 台にも送れなかった通知は、通知済みにしない
+  const claimed = await claimAlerts(c.env.DB, accounts, Date.now())
+  if (!claimed) return c.json({ error: 'usage is being updated' }, 503)
   const unsent: Notification[] = []
-  for (const alert of alerts) if ((await notify(c.env, alert)) === 0) unsent.push(alert)
-  const next = JSON.stringify(withoutUnsent(before, alerted, unsent))
-  if (current?.accounts !== json || current.alerted !== next) {
-    await c.env.DB.prepare(
-      `INSERT INTO usage (id, accounts, alerted, updated_at) VALUES (1, ?1, ?2, ?3)
-       ON CONFLICT(id) DO UPDATE SET accounts = excluded.accounts, alerted = excluded.alerted,
-         updated_at = CASE WHEN usage.accounts = excluded.accounts THEN usage.updated_at ELSE excluded.updated_at END`,
-    )
-      .bind(json, next, now)
-      .run()
-  }
-  return c.json({ ok: true, changed: current?.accounts !== json, notified: alerts.length - unsent.length })
+  for (const alert of claimed.alerts) if ((await notify(c.env, alert).catch(() => 0)) === 0) unsent.push(alert)
+  await releaseUnsent(c.env.DB, claimed, unsent)
+  return c.json({ ok: true, changed: claimed.changed, notified: claimed.alerts.length - unsent.length })
 })
 
 app.get('/v1/usage', async (c) => {

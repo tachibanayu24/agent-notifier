@@ -130,9 +130,12 @@ test('端末へ送れなかった通知は、通知済みにしない', () => {
   const before: Alerted = { 'claude:5h': { level: 90, resets_at: 9000 } }
   const { alerts, alerted } = usageAlerts(before, accounts, 1000)
   assert.equal(alerts.length, 2)
-  const kept = withoutUnsent(before, alerted, alerts)
+  const kept = withoutUnsent(before, alerted, alerted, alerts)
   assert.deepEqual(kept, before)
   // 次に数字が届いたら、もう一度通知する
   assert.equal(usageAlerts(kept, accounts, 2000).alerts.length, 2)
-  assert.deepEqual(withoutUnsent(before, alerted, []), alerted)
+  assert.deepEqual(withoutUnsent(before, alerted, alerted, []), alerted)
+  // 送っているあいだに、ほかの POST が書き換えた枠には触らない
+  const current: Alerted = { ...alerted, 'codex:5h': { level: 100, resets_at: 9000 } }
+  assert.deepEqual(withoutUnsent(before, alerted, current, alerts), { ...before, 'codex:5h': { level: 100, resets_at: 9000 } })
 })

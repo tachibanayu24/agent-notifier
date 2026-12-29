@@ -126,12 +126,14 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
 
 /**
  * 端末へ送れなかった通知を、通知済みの記録から外す。次に数字が届いたときに、もう一度通知するため。
- * `before` は通知する前の記録、`after` は usageAlerts が返した記録。
+ * `before` は通知する前の記録、`claimed` は usageAlerts が返した記録、`current` はいまの記録。
+ * 送っているあいだに、ほかの POST が書き換えた枠（次のしきい値を通知したなど）には触らない
  */
-export function withoutUnsent(before: Alerted, after: Alerted, unsent: Notification[]): Alerted {
-  const next = { ...after }
+export function withoutUnsent(before: Alerted, claimed: Alerted, current: Alerted, unsent: Notification[]): Alerted {
+  const next = { ...current }
   for (const alert of unsent) {
     const key = alert.session_id.slice('usage:'.length)
+    if (JSON.stringify(current[key]) !== JSON.stringify(claimed[key])) continue
     if (before[key]) next[key] = before[key]
     else delete next[key]
   }

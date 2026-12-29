@@ -100,6 +100,35 @@ test('利用枠の通知は、1 台にも送れなければ、次に数字が届
   assert.deepEqual((await backend.get('/v1/usage')).body.accounts[0].windows[0].used, 91)
 })
 
+test('同時に届いた利用枠で、同じ通知を 2 回出さない', async (t) => {
+  const backend = start(t)
+  await backend.post('/v1/usage', usage(50))
+  const got = await Promise.all([91, 92, 93].map((used) => backend.post('/v1/usage', usage(used))))
+  assert.deepEqual(got.map((r) => r.status), [200, 200, 200])
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[90%] claude 5h'])
+  assert.deepEqual(got.map((r) => r.body.notified).sort(), [0, 0, 1])
+})
+
+test('最初の利用枠が同時に届いても、同じ通知を 2 回出さない', async (t) => {
+  const backend = start(t)
+  await Promise.all([backend.post('/v1/usage', usage(91)), backend.post('/v1/usage', usage(92))])
+  assert.equal(backend.sent.length, 1)
+})
+
+test('送っているあいだに次のしきい値に届いたら、送れなかった通知で、その記録を戻さない', async (t) => {
+  const backend = start(t)
+  let refuse = () => {}
+  backend.fcm = () => new Promise((resolve) => (refuse = () => resolve(failure(503))))
+  const first = backend.post('/v1/usage', usage(91))
+  while (backend.sent.length === 0) await new Promise(setImmediate)
+  backend.fcm = ok
+  await backend.post('/v1/usage', usage(100))
+  refuse()
+  assert.equal((await first).body.notified, 0)
+  await backend.post('/v1/usage', usage(100))
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[90%] claude 5h', '[100%] claude 5h'])
+})
+
 test('途絶えは、1 台にも送れなければ、次の見回りで送り直す', async (t) => {
   const backend = start(t, { devices: [] })
   const seenAt = Date.now() - 20 * MIN
