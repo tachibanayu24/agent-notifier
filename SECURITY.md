@@ -13,7 +13,7 @@ For each event, the hook script sends these to your Worker, which keeps the late
 
 The app sends its FCM token and the phone's name when it registers.
 
-The command an agent is about to run is never sent, since it may contain a token. On disk, the script records a wait as the tool's name, a hash of its input and the notification's text, not the input.
+The command an agent is about to run and the arguments of an MCP tool waiting for permission are never sent, since they may contain a token. Of the destination of a network permission, only the host name is sent. On disk, the script records a wait as the tool's name, a hash of its input and the notification's text, not the input. The files it writes under `~/.cache/agent-notifier` are readable only by you (mode 600, in directories of mode 700).
 
 Nothing is sent anywhere else. There's no telemetry, and the backend is the Worker you deployed.
 

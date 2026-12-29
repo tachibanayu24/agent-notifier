@@ -71,7 +71,7 @@ The gaps come from what each agent exposes. [docs/events.md](docs/events.md) has
 
 ## Set up
 
-You need a Cloudflare account (Workers and D1), a Firebase project for FCM, an Android phone, and Node.js 22 or later on each machine that runs agents (macOS or Linux). Do these in order:
+You need a Cloudflare account (Workers and D1), a Firebase project for FCM, an Android phone, and Node.js 22 or later on each machine that runs agents (macOS or Linux; deploying the backend needs 22.19 or later). Do these in order:
 
 1. **Backend.** Create the D1 database, set three secrets and deploy the Worker: [backend/README.md](backend/README.md).
 2. **App.** Build it with your `google-services.json` and install it over USB: [android/README.md](android/README.md).

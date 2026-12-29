@@ -22,7 +22,7 @@ The hook script turns what happens in a session into one of seven events. The ba
     - Antigravity: from your last input
     - A turn whose length can't be told (the transcript can't be read) is notified
 - When a Claude Code turn stops only to wait for a subagent or a workflow, no `stop` is sent and the session stays running. `[DONE]` comes when the turn that resumes on their completion ends. Background commands and monitors don't count, since some never end (`tail -f`).
-- The body of a notification is the first 300 characters of the last message. For a wait it is Claude Code's notification text, Codex's reason for asking (or the tool's name), or the question. The command about to run is left out, since it may contain a token.
+- The body of a notification is the first 300 characters of the last message. For a wait it is Claude Code's notification text, Codex's reason for asking (or the tool's name), or the question. For an MCP tool in Codex it is the tool's name alone, and for a network permission the tool's name and the destination's host name. The command about to run, an MCP tool's arguments and the rest of the destination's URL are left out, since they may contain a token.
 - The workspace is the title of the workspace in [cmux](https://github.com/manaflow-ai/cmux), a terminal app for running agents side by side, or the directory name outside it.
 - An event that changes the state without a notification still sends a data message, so the widgets redraw.
 - The machine's name is shown in titles and in the widget only when there are two or more machines.

@@ -8,9 +8,9 @@
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync } from 'node:fs'
+import { closeSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, entriesFromEnd, findAncestor, fingerprint, forget, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, touch, trackedDir, within } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, entriesFromEnd, findAncestor, fingerprint, forget, privateDir, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, touch, trackedDir, within } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 const SESSION_ENV = 'CODEX_SESSION_ID'
@@ -29,8 +29,13 @@ const sessionsDir = (home) => trackedDir(home, 'codex')
 /** 終わりを待っている `/review` の手番を書き残すディレクトリ。手番 1 つを、手番の ID を名前にした 1 ファイルで置く */
 const reviewsDir = (home) => join(home, '.cache/agent-notifier/codex-reviews')
 
+/** MCP のツールの名前の始まり。組み込みのツールと違い、入力の項目はすべて、ツールに渡す引数 */
+const MCP_TOOL = 'mcp__'
 /** ChatGPT のアプリのツール。レビュアーをアプリごとに変えられて、どちらに回るかが会話記録からは分からない */
 const APP_TOOL = 'mcp__codex_apps__'
+
+/** 通信の許可で、求めている理由の代わりに入る、送り先の前の部分 */
+const NETWORK_ACCESS = 'network-access '
 
 /** 許可を自動レビュアーに回す設定か。ほかの方針（`untrusted` など）では、レビュアーが `auto_review` でも本人に回る */
 const routesToReviewer = (settings) =>
@@ -85,7 +90,7 @@ export function eventFor(input, waiting) {
  * ほかのツールの入力は、同じとは限らない（apply_patch は、許可を求めるときだけ末尾の改行が落ちる）
  */
 const comparable = ({ tool_name, tool_input }) =>
-  tool_name === 'Bash' && typeof tool_input?.command === 'string' && !tool_input.description?.startsWith?.('network-access ')
+  tool_name === 'Bash' && typeof tool_input?.command === 'string' && !tool_input.description?.startsWith?.(NETWORK_ACCESS)
 
 /**
  * 確認待ちの目印に書く内容。
@@ -122,15 +127,30 @@ function turnEnded({ id, transcript }) {
  */
 export const outlives = (w) => Boolean(w.actor && w.turn) && !turnEnded(w.turn)
 
+/** 通信の送り先（URL か、`ホスト名:ポート`）のホスト名。読み取れなければ null */
+function hostOf(target) {
+  try {
+    return new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(target) ? target : `https://${target}`).hostname || null
+  } catch {
+    return null
+  }
+}
+
 /**
  * 確認待ちの通知の本文。許可では、求めている理由。無ければツールの名前。質問では、最初の質問。
- * 実行しようとしているコマンドは、トークンなどを含むことがあるので本文にしない。
+ * 実行しようとしているコマンド、MCP ツールの引数、通信の送り先のホスト名より後ろは、トークンなどを含むことがあるので本文にしない。
  */
 export function waitMessage(input) {
+  const tool = typeof input?.tool_name === 'string' ? input.tool_name : ''
+  if (tool.startsWith(MCP_TOOL)) return tool
   const { description, questions } = input?.tool_input ?? {}
+  if (typeof description === 'string' && description.startsWith(NETWORK_ACCESS)) {
+    const host = hostOf(description.slice(NETWORK_ACCESS.length).trim())
+    return (host ? `${tool} (${host})` : tool).trim() || null
+  }
   // 答えを待たずに終わる質問のツールでは、質問の文が title に入る
   const question = Array.isArray(questions) ? (questions[0]?.question ?? questions[0]?.title) : null
-  return [description, question, input?.tool_name].find((v) => typeof v === 'string' && v.trim()) ?? null
+  return [description, question, tool].find((v) => typeof v === 'string' && v.trim()) ?? null
 }
 
 export const messageFor = (input, event) => (event === 'wait' ? waitMessage(input) : input.last_assistant_message)
@@ -195,7 +215,7 @@ export function reviewMessage(text) {
 /** 終わりを待っている `/review` の手番を書き残す。終わりを送るときに使う、フックの入力の項目と、手番が始まった時刻を残す */
 function rememberReview(dir, { session_id, turn_id, transcript_path, cwd }, started_at) {
   if (!ID.test(turn_id ?? '')) return
-  mkdirSync(dir, { recursive: true })
+  privateDir(dir)
   replaceFile(join(dir, `${turn_id}.json`), JSON.stringify({ session_id, turn_id, transcript_path, cwd, started_at }))
 }
 

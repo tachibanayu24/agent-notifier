@@ -1,8 +1,8 @@
 // Claude Code のフックの入力を、バックエンドへ送る出来事に直す部品。
 
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveSessionIds, answered, commonEventFor, entriesFromEnd, fingerprint, readSessions, secondsSince, stoppedByUser } from '../lib.mjs'
+import { actorOf, aliveSessionIds, answered, commonEventFor, entriesFromEnd, fingerprint, privateDir, readSessions, secondsSince, stoppedByUser } from '../lib.mjs'
 
 /** 許可や質問で、本人の入力を待っていることを表す通知の種類 */
 const WAITING = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog']
@@ -45,9 +45,9 @@ function configDirs(where) {
 function rememberConfigDir(where) {
   if (!where.env.CLAUDE_CONFIG_DIR) return
   const path = join(knownDirs(where), Buffer.from(where.env.CLAUDE_CONFIG_DIR).toString('base64url'))
+  privateDir(knownDirs(where))
   if (existsSync(path)) return
-  mkdirSync(knownDirs(where), { recursive: true })
-  writeFileSync(path, '')
+  writeFileSync(path, '', { mode: 0o600 })
 }
 
 /** このマシンで生きている Claude Code のセッションの ID。分からなければ null */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -565,6 +565,16 @@ test('設定のディレクトリを使い分けていても、ほかのディ�
   }
   const prompt = (id) => ({ hook_event_name: 'UserPromptSubmit', session_id: id, cwd: '/x' })
   await runHook(prompt('b'), tmp, { CLAUDE_CONFIG_DIR: join(tmp, 'work') })
+  // 使ったことの記録は、前のバージョンが作ったものも、本人だけが読めるようにする
+  const known = join(tmp, '.cache/agent-notifier/claude-config-dirs')
+  const [name] = readdirSync(known)
+  const modes = () => [known, join(known, name)].map((path) => (statSync(path).mode & 0o777).toString(8))
+  assert.deepEqual(modes(), ['700', '600'])
+  chmodSync(known, 0o755)
+  chmodSync(join(known, name), 0o644)
+  await runHook(prompt('b'), tmp, { CLAUDE_CONFIG_DIR: join(tmp, 'work') })
+  assert.deepEqual(modes(), ['700', '600'])
+  received.length = 1
   // 既定のディレクトリのセッションのフックも、使ったことのあるディレクトリを読む
   await runHook(prompt('a'), tmp)
   assert.deepEqual(received.map((r) => r.body.alive.claude.sort()), [['a', 'b'], ['a', 'b']])
