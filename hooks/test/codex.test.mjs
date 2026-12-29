@@ -644,6 +644,15 @@ test('本体が止まったあとに届いたサブエージェントの確認�
   assert.deepEqual(received.slice(3).map((b) => b.event), ['prompt', 'wait', 'resume'])
 })
 
+test('サブエージェントのフックは、本体の手番が止まっているかどうかを書き換えない', () => {
+  const where = { home: tmp, env: {} }
+  const main = { session_id: 's1', transcript_path: transcript(meta()) }
+  const idle = (event) => codex.open(event === 'wait' || event === 'resume' ? { ...main, agent_id: 'a' } : main, event, where).idle
+  assert.deepEqual(['prompt', 'wait', 'stop', 'wait', 'resume', 'prompt', 'resume'].map(idle), [false, false, true, true, true, false, false])
+  const files = readdirSync(join(tmp, '.cache/agent-notifier/codex-idle'))
+  assert.deepEqual(files, [])
+})
+
 test('許可を断られて終わったサブエージェントの確認待ちは、本体が止まったら片付ける', async (t) => {
   // サブエージェントの手番が打ち切られても、Codex はフックを呼ばない
   const { received, run } = await setup(t)

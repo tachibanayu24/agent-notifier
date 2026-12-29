@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -730,6 +730,28 @@ test('ほぼ同時に求めた許可の通知が並んで届いても、どち�
   assert.equal(events().filter((e) => e === 'resume').length, 5)
 })
 
+test('許可の通知がもう一度届いたら、それを最後に知らせた待ちとして扱う', async (t) => {
+  const { run, events, marks } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  await run(notice(), notice('elicitation_dialog', 'Claude Code needs your input'), notice(), batch('sub1'))
+  // 端末に出ている許可には答えが出たので、残っている MCP の入力待ちを出し直す
+  assert.deepEqual(events(), ['wait', 'wait', 'wait', 'wait'])
+  assert.equal(marks().length, 1)
+})
+
+test('目印を書き直せないときも、フックは終わる', { skip: process.getuid?.() === 0 && 'root は書き込みの制限を受けない' }, async (t) => {
+  const { run } = await hooked(t)
+  await run(request('touch a', 'sub1'))
+  age(tmp, 6000)
+  const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
+  chmodSync(dir, 0o555)
+  t.after(() => chmodSync(dir, 0o755))
+  const started = Date.now()
+  await run(notice())
+  assert.ok(Date.now() - started < 3000)
+})
+
 test('MCP の入力に答えても、まだ待っている許可があれば、その本文で確認待ちを送り直す', async (t) => {
   const { server, received, port } = await receiver()
   t.after(() => server.close())
@@ -763,6 +785,13 @@ test('知らせたことを書き直しているあいだに答えが出ても�
   assert.deepEqual(taken.map((w) => w.quiet), [false])
   assert.equal(readWaiting(dir), null)
   assert.equal(announceWaiting(dir, seen[0]), null)
+  // まとめて外すときに、書き直されたのが一部だけでも、残さない
+  mkdirSync(dir, { recursive: true })
+  for (const i of [1, 2]) writeFileSync(join(dir, `${i}-1.quiet.json`), JSON.stringify(waitingFor(request(`touch ${i}`))))
+  const list = readWaiting(dir)
+  announceWaiting(dir, list[0])
+  assert.equal(takeWaiting(dir, list, batch(), claude.answeredBy).length, 2)
+  assert.equal(readWaiting(dir), null)
 })
 
 test('同じ許可の通知がもう一度届いても、1 回の答えで再開を送る', async (t) => {

@@ -8,7 +8,7 @@
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, fingerprint, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
@@ -28,6 +28,9 @@ const ASYNC_QUESTION_TOOL = 'request_user_input_async'
 const sessionsDir = (home) => trackedDir(home, 'codex')
 /** 終わりを待っている `/review` の手番を書き残すディレクトリ。手番 1 つを、手番の ID を名前にした 1 ファイルで置く */
 const reviewsDir = (home) => join(home, '.cache/agent-notifier/codex-reviews')
+
+/** 本体の手番が止まっているセッションを書き残すディレクトリ。セッション 1 つを、ID を名前にした空のファイルで置く */
+const idleDir = (home) => join(home, '.cache/agent-notifier/codex-idle')
 
 /** ChatGPT のアプリのツール。レビュアーをアプリごとに変えられて、どちらに回るかが会話記録からは分からない */
 const APP_TOOL = 'mcp__codex_apps__'
@@ -282,17 +285,17 @@ export function sessionUrl(env, input) {
 }
 
 /**
- * この出来事のあとで、本体の手番が止まっているか。サブエージェントの出来事では変わらないので、書き残したものを読む。
+ * この出来事のあとで、本体の手番が止まっているか。セッションごとの空のファイルで書き残し、本体の出来事だけが書き換える
+ * （並んで動くサブエージェントのフックは、読むだけにする）。
  * サブエージェントが終わっても、止まった本体の手番は始まらない
  */
-function isIdle(dir, input, event) {
-  if (event === 'stop') return true
-  if (event === 'prompt' || event === 'start') return false
-  try {
-    return JSON.parse(readFileSync(join(dir, `${input.session_id}.json`), 'utf8')).idle === true
-  } catch {
-    return false
-  }
+function isIdle(dir, sessionId, event) {
+  const path = join(dir, sessionId)
+  if (event === 'stop') {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path, '')
+  } else if (['start', 'prompt', 'end'].includes(event)) rmSync(path, { force: true })
+  return existsSync(path)
 }
 
 /** 常駐の `codex app-server` のコマンドラインか */
@@ -324,10 +327,9 @@ export const codex = {
     // 環境変数は、最初に常駐のプロセスを起動した端末のもの。プロセスも、セッションが終わっても生き続ける
     const process = findAncestor([codex.command])
     const daemon = process !== null && isDaemon(processArgs(process.pid))
-    const idle = isIdle(dir, input, event)
     if (event === 'end') forget(dir, input.session_id)
-    else remember(dir, input.session_id, daemon ? null : process, idle ? { idle } : {})
-    return { name: null, detached: daemon, idle }
+    else remember(dir, input.session_id, daemon ? null : process)
+    return { name: null, detached: daemon, idle: isIdle(idleDir(home), input.session_id, event) }
   },
   aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),
 }

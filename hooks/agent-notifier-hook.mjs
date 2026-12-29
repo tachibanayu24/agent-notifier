@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
-import { actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, readWaiting, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
+import { RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, readWaiting, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
 
 const home = process.env.HOME || homedir()
 const where = { home, env: process.env }
@@ -87,15 +87,16 @@ async function main() {
   // この待ちを見落として再開を送ると、先に始まったこのフックの確認待ちは、古い出来事として捨てられる
   let added = null
   if (event === 'wait' || event === 'request') {
-    // 許可を求めた時点で書いてある待ちなら、知らせたことだけを書き直す。もう知らせた待ちの通知がまた届いたら、送るだけにする
+    // 許可を求めた時点で書いてある待ちの通知なら、その目印を、いま知らせたものにする（同じ許可の通知がまた届いたときも）。
+    // 書き直せなかったら、ほかの通知のフックが先に書き直したか、答えが先に出た。ほかの待ちの通知かもしれないので、選び直す
     const find = () => (event === 'wait' ? (agent.announces?.(input, readWaiting(marker), at) ?? null) : null)
     let known = find()
     if (!known) added = addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, 1000) : null })
-    // 書き直せなかったら、ほかの通知のフックが先に書き直したか、答えが先に出た。ほかの待ちの通知かもしれないので、選び直す
-    while (known?.quiet && !(added = announceWaiting(marker, known))) {
-      known = find()
-      if (!known?.quiet) return
+    for (let i = 0; known && !added && i < RETRIES; i++) {
+      added = announceWaiting(marker, known)
+      if (!added) known = find()
     }
+    if (!added) return
   }
   const cancel = () => added && dropWaiting(marker, added)
 

@@ -169,6 +169,9 @@ function removeIfEmpty(dir) {
   }
 }
 
+/** ほかのフックと競合したときに、やり直す回数の上限（消せない、書き直せないファイルがあっても終わるように） */
+export const RETRIES = 20
+
 /** 目印のファイルを消す。ほかのフックが先に消していたら false */
 function claim(dir, { file }) {
   try {
@@ -188,23 +191,20 @@ function claim(dir, { file }) {
  * `find` は、待ちの一覧と入力から、答えが出たものを選ぶ
  */
 export function takeWaiting(dir, waiting, input, find = answered) {
+  const taken = []
   let list = waiting
-  // 消せないファイルがあっても終わるように、回数を限る
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < RETRIES; i++) {
     const found = find(list, input)
-    if (found.length === 0) return []
-    const taken = found.filter((w) => claim(dir, w))
-    if (taken.length === 0) {
-      list = readWaiting(dir)
-      continue
-    }
-    removeIfEmpty(dir)
-    return taken
+    const claimed = found.filter((w) => claim(dir, w))
+    taken.push(...claimed)
+    if (claimed.length === found.length) break
+    list = readWaiting(dir)
   }
-  return []
+  removeIfEmpty(dir)
+  return taken
 }
 
-/** まだ知らせていない待ちを、いま知らせたものにして、そのファイルを返す。答えが先に出ていたら null */
+/** 待ちを、いま知らせたものにして、そのファイルを返す。答えが先に出ていたら null */
 export function announceWaiting(dir, { file }) {
   const path = join(dir, `${Date.now()}-${process.pid}.json`)
   try {
@@ -305,13 +305,12 @@ export const trackedDir = (home, agentId) => join(home, '.cache/agent-notifier/s
 /**
  * 動いているセッションとして書き残す。`found` は、エージェントのプロセス（`{pid, procStart}`）。
  * プロセスが分からなかったときも、分からないセッションがあることを書き残す。
- * `extra` は、エージェントの定義が一緒に残す項目
  */
-export function remember(dir, sessionId, found, extra = {}) {
+export function remember(dir, sessionId, found) {
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `${sessionId}.json`)
   // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null, ...extra }))
+  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
   renameSync(`${path}.${process.pid}`, path)
 }
 
