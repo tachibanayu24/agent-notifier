@@ -44,8 +44,9 @@ class UsageRowsTest {
 
     @Test
     fun gaugeGetsMoreCellsOnAWiderWidget() {
-        assertEquals(20, gaugeCells(180f))
-        assertEquals(32, gaugeCells(250f))
+        assertEquals(13, gaugeCells(180f))
+        // カバー画面に 2 列分で置いたときの幅。升が 22 個を超えると、ゲージの端が切れる
+        assertEquals(21, gaugeCells(257f))
         assertEquals(8, gaugeCells(60f))
     }
 

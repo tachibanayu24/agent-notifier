@@ -115,11 +115,13 @@ private fun WindowBlock(window: UsageWindowRow, cells: Int) {
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = GlanceModifier.fillMaxWidth()) {
-            Text(text = "▮".repeat(filled), maxLines = 1, style = mono(color, 9))
-            Text(text = "▯".repeat(cells - filled), maxLines = 1, style = mono(Frame, 9))
-            Box(contentAlignment = Alignment.CenterEnd, modifier = GlanceModifier.defaultWeight()) {
-                Text(text = "${window.percent}%", maxLines = 1, style = mono(color, 11, bold = true))
+            // 割合の幅を先に確保する。升の数の見積もりが外れても、切れるのはゲージの端で、割合は残る
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = GlanceModifier.defaultWeight()) {
+                Text(text = "▮".repeat(filled), maxLines = 1, style = mono(color, 9))
+                Text(text = "▯".repeat(cells - filled), maxLines = 1, style = mono(Frame, 9))
             }
+            Spacer(GlanceModifier.width(6.dp))
+            Text(text = "${window.percent}%", maxLines = 1, style = mono(color, 11, bold = true))
         }
     }
 }

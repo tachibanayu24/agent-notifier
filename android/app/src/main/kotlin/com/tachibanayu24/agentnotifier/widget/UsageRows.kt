@@ -81,10 +81,10 @@ fun gaugeFilled(percent: Int, cells: Int): Int =
 /** ウィジェットの幅に入る、ゲージの升の数 */
 fun gaugeCells(widthDp: Float): Int = ((widthDp - GAUGE_RESERVED_DP) / GAUGE_CELL_DP).toInt().coerceIn(8, 40)
 
-/** 左右の余白と、右端の割合の表示に取っておく幅 */
-private const val GAUGE_RESERVED_DP = 70f
-/** 等幅 9sp の 1 文字の幅のめやす */
-private const val GAUGE_CELL_DP = 5.5f
+/** 左右の余白（24dp）、ゲージと割合の間（6dp）、右端の割合（11sp の等幅 4 文字）に取っておく幅 */
+private const val GAUGE_RESERVED_DP = 62f
+/** 9sp の升 1 つの幅。升の文字は等幅フォントに無く、代わりのフォントの全角に近い幅で描かれる（実機で 8.9dp） */
+private const val GAUGE_CELL_DP = 9f
 
 fun usageLevel(used: Double): UsageLevel = when {
     used >= 90 -> UsageLevel.Critical
