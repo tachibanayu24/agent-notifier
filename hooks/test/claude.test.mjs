@@ -84,6 +84,36 @@ test('本人が止めた手番は、終わりとして送り、長くても通�
   assert.equal(turnSeconds({ hook_event_name: 'Stop', transcript_path }, NOW), 900)
 })
 
+// 要素の形は、Claude Code 2.1.358 の Stop フックの入力から取った
+const task = (type, extra = {}) => ({ id: 't1', type, status: 'running', description: 'd', ...extra })
+const subagent = task('subagent', { agent_type: 'general-purpose' })
+const workflow = task('workflow', { name: 'w' })
+const shell = task('shell', { command: 'tail -f /tmp/x.log' })
+const monitor = task('monitor', { command: 'tail -f /tmp/x.log' })
+
+test('サブエージェントやワークフローの完了を待って止まった手番は、終わりとして送らない', () => {
+  const stop = (...background_tasks) => eventFor({ hook_event_name: 'Stop', background_tasks, session_crons: [] }, null)
+  assert.equal(stop(subagent), null)
+  assert.equal(stop(workflow), null)
+  assert.equal(stop(shell, subagent), null)
+})
+
+test('終わるとは限らない作業や、知らない種類の作業だけが残っている手番は、終わりとして送る', () => {
+  const stop = (background_tasks) => eventFor({ hook_event_name: 'Stop', background_tasks }, null)
+  assert.equal(stop([]), 'stop')
+  assert.equal(stop([shell, monitor]), 'stop')
+  assert.equal(stop([task('teammate'), task('something new')]), 'stop')
+  assert.equal(stop([{ ...subagent, status: 'completed' }]), 'stop')
+  // 形が違っても、終わりを送らないまま失敗しない
+  assert.equal(stop([null]), 'stop')
+  assert.equal(stop('x'), 'stop')
+})
+
+test('本人が止めた手番と失敗した手番は、サブエージェントが残っていても送る', () => {
+  assert.equal(eventFor({ hook_event_name: 'Interrupt', background_tasks: [subagent] }, null), 'stop')
+  assert.equal(eventFor({ hook_event_name: 'StopFailure', background_tasks: [subagent] }, null), 'fail')
+})
+
 test('API のエラーで終わった手番は、失敗として送り、画面に出たエラーを本文にする', () => {
   const input = { hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: 'API Error: Rate limit reached' }
   assert.equal(eventFor(input, null), 'fail')
@@ -291,6 +321,30 @@ test('確認待ちのあとのツールの実行だけが、再開として届�
   await runHook(post, tmp)
   assert.deepEqual(received.map((r) => r.body.event), ['wait', 'resume'])
   assert.equal(existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')), false)
+})
+
+test('サブエージェントの完了を待って止まった手番は届かず、完了を受けた手番の終わりだけが届く', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const base = { session_id: 's1', cwd: '/x' }
+  await runHook({ ...base, hook_event_name: 'UserPromptSubmit' }, tmp)
+  await runHook({ ...base, hook_event_name: 'Stop', background_tasks: [subagent] }, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['prompt'])
+  await runHook({ ...base, hook_event_name: 'UserPromptSubmit' }, tmp)
+  await runHook({ ...base, hook_event_name: 'Stop', background_tasks: [] }, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['prompt', 'prompt', 'stop'])
+})
+
+test('サブエージェントの許可を待っているあいだに本体が止まっても、確認待ちのままにする', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const base = { session_id: 's1', cwd: '/x' }
+  await runHook({ ...base, hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }, tmp)
+  await runHook({ ...base, hook_event_name: 'Stop', background_tasks: [subagent] }, tmp)
+  await runHook({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', agent_id: 'sub1' }, tmp)
+  assert.deepEqual(received.map((r) => r.body.event), ['wait', 'resume'])
 })
 
 test('再開を送れなかったら、次のツールの実行でもう一度送る', async (t) => {
