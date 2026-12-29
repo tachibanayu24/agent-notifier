@@ -16,18 +16,18 @@ val localProperties = Properties().apply {
 fun localProp(key: String): String = localProperties.getProperty(key, "")
 
 android {
-    namespace = "com.tachibanayu24.ccnotifier"
+    namespace = "com.tachibanayu24.agentnotifier"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.tachibanayu24.ccnotifier"
+        applicationId = "com.tachibanayu24.agentnotifier"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
 
-        buildConfigField("String", "BACKEND_URL", "\"${localProp("CC_NOTIFIER_BACKEND_URL")}\"")
-        buildConfigField("String", "SHARED_SECRET", "\"${localProp("CC_NOTIFIER_SHARED_SECRET")}\"")
+        buildConfigField("String", "BACKEND_URL", "\"${localProp("AGENT_NOTIFIER_BACKEND_URL")}\"")
+        buildConfigField("String", "SHARED_SECRET", "\"${localProp("AGENT_NOTIFIER_SHARED_SECRET")}\"")
     }
 
     buildTypes {

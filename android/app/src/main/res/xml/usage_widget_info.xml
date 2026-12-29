@@ -12,4 +12,4 @@
     android:initialLayout="@layout/glance_default_loading_layout"
     android:updatePeriodMillis="0"
     android:description="@string/usage_widget_description"
-    android:previewImage="@drawable/ic_clawd" />
+    android:previewImage="@drawable/ic_agent" />

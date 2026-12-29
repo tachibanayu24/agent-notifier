@@ -5,8 +5,8 @@
 // - 本人への質問には専用のフックが無いので、質問のツールが動く前の PreToolUse で拾う
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
-import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { closeSync, openSync, readSync } from 'node:fs'
+import { join } from 'node:path'
 import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
@@ -18,23 +18,8 @@ const QUESTION_TOOL = 'request_user_input'
  */
 const ASYNC_QUESTION_TOOL = 'request_user_input_async'
 
-/**
- * 動いているセッションを書き残すディレクトリ。
- * 前のバージョンのフックは別の場所に書いていた。そのまま読まなくなると、動いているセッションが落ちたものとして消されるので、引き継ぐ
- */
-function sessionsDir(home) {
-  const dir = trackedDir(home, 'codex')
-  const old = join(home, '.cache/cc-notifier/codex-sessions')
-  if (!existsSync(dir) && existsSync(old)) {
-    try {
-      mkdirSync(dirname(dir), { recursive: true })
-      renameSync(old, dir)
-    } catch {
-      // 同時に動くほかのフックが先に移した
-    }
-  }
-  return dir
-}
+/** 動いているセッションを書き残すディレクトリ */
+const sessionsDir = (home) => trackedDir(home, 'codex')
 
 /** フックの入力が表す出来事の名前。送らないものは null。`waiting` は lib.mjs の commonEventFor と同じ。 */
 export function eventFor(input, waiting) {

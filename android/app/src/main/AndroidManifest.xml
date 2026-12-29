@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <application
-        android:name=".CcNotifierApp"
+        android:name=".AgentNotifierApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -14,14 +14,14 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.CcNotifier"
+        android:theme="@style/Theme.AgentNotifier"
         tools:targetApi="35">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.CcNotifier">
+            android:theme="@style/Theme.AgentNotifier">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -29,7 +29,7 @@
         </activity>
 
         <service
-            android:name=".notification.CcNotifierMessagingService"
+            android:name=".notification.AgentNotifierMessagingService"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT"/>
@@ -37,7 +37,7 @@
         </service>
 
         <receiver
-            android:name=".widget.CcNotifierWidgetReceiver"
+            android:name=".widget.AgentNotifierWidgetReceiver"
             android:exported="false"
             android:label="@string/widget_label">
             <intent-filter>
@@ -45,7 +45,7 @@
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/cc_notifier_widget_info"/>
+                android:resource="@xml/agent_notifier_widget_info"/>
         </receiver>
 
         <receiver

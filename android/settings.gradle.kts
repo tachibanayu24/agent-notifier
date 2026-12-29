@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "cc-notifier"
+rootProject.name = "agent-notifier"
 include(":app")

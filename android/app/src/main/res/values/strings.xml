@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">cc-notifier</string>
+    <string name="app_name">agent-notifier</string>
     <string name="widget_label">セッション</string>
     <string name="widget_description">エージェントのセッションの状態</string>
     <string name="usage_widget_label">利用枠</string>

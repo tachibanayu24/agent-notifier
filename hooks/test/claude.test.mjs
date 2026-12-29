@@ -9,13 +9,13 @@ import { fileURLToPath } from 'node:url'
 import { claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
 import { aliveSessionIds, backendUrl, buildEvent, clip, loadConfig, readWaiting, workspaceTitle } from '../lib.mjs'
 
-const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'cc-notifier-hook.mjs')
+const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
 const iso = (secondsAgo) => new Date(NOW - secondsAgo * 1000).toISOString()
 
 let tmp
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), 'cc-notifier-'))
+  tmp = mkdtempSync(join(tmpdir(), 'agent-notifier-'))
 })
 
 const prompt = (secondsAgo, extra = {}) => ({
@@ -188,8 +188,8 @@ test('cmux のワークスペースの名前を題に使う', () => {
 
 test('設定は KEY=値 の行から読み、引用符を外す', () => {
   const path = join(tmp, 'env')
-  writeFileSync(path, '# comment\nCC_NOTIFIER_BACKEND_URL="https://example.test"\nCC_NOTIFIER_SHARED_SECRET=abc\n')
-  assert.deepEqual(loadConfig(path), { CC_NOTIFIER_BACKEND_URL: 'https://example.test', CC_NOTIFIER_SHARED_SECRET: 'abc' })
+  writeFileSync(path, '# comment\nAGENT_NOTIFIER_BACKEND_URL="https://example.test"\nAGENT_NOTIFIER_SHARED_SECRET=abc\n')
+  assert.deepEqual(loadConfig(path), { AGENT_NOTIFIER_BACKEND_URL: 'https://example.test', AGENT_NOTIFIER_SHARED_SECRET: 'abc' })
   assert.equal(loadConfig('/nonexistent'), null)
 })
 
@@ -202,7 +202,7 @@ test('手番の終わりには、かかった秒数、最後の発言、開く�
     agent: claude,
     at: NOW,
     env,
-    config: { CC_NOTIFIER_MACHINE: 'MacBook' },
+    config: { AGENT_NOTIFIER_MACHINE: 'MacBook' },
     seconds: turnSeconds(input, NOW),
     message: messageFor(input, 'stop'),
     name: '通知の実装',
@@ -217,7 +217,7 @@ test('手番の終わりには、かかった秒数、最後の発言、開く�
 
 test('Remote Control につながっていなければ、開く先を付けない', () => {
   const got = buildEvent('wait', { session_id: 's1', cwd: '/x' }, {
-    agent: claude, at: NOW, env: {}, config: { CC_NOTIFIER_MACHINE: 'm' }, name: null, workspace: null, alive: {},
+    agent: claude, at: NOW, env: {}, config: { AGENT_NOTIFIER_MACHINE: 'm' }, name: null, workspace: null, alive: {},
     message: '許可が要ります', seconds: null,
   })
   assert.equal(got.url, null)
@@ -252,8 +252,8 @@ function runHook(input, home, extraEnv = {}, args = []) {
 }
 
 function configure(home, url) {
-  mkdirSync(join(home, '.config/cc-notifier'), { recursive: true })
-  writeFileSync(join(home, '.config/cc-notifier/env'), `CC_NOTIFIER_BACKEND_URL=${url}\nCC_NOTIFIER_SHARED_SECRET=s3cret\nCC_NOTIFIER_MACHINE=MacBook\n`)
+  mkdirSync(join(home, '.config/agent-notifier'), { recursive: true })
+  writeFileSync(join(home, '.config/agent-notifier/env'), `AGENT_NOTIFIER_BACKEND_URL=${url}\nAGENT_NOTIFIER_SHARED_SECRET=s3cret\nAGENT_NOTIFIER_MACHINE=MacBook\n`)
 }
 
 test('手番の終わりを、設定にあるバックエンドへ送る', async (t) => {
@@ -290,7 +290,7 @@ test('確認待ちのあとのツールの実行だけが、再開として届�
   await runHook(post, tmp)
   await runHook(post, tmp)
   assert.deepEqual(received.map((r) => r.body.event), ['wait', 'resume'])
-  assert.equal(existsSync(join(tmp, '.cache/cc-notifier/waiting/s1')), false)
+  assert.equal(existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')), false)
 })
 
 test('再開を送れなかったら、次のツールの実行でもう一度送る', async (t) => {
@@ -414,7 +414,7 @@ test('60 秒に届いていない手番を、60 秒と数えない', () => {
 })
 
 test('送り先は、https か、このマシン自身だけ', () => {
-  const url = (value) => backendUrl({ CC_NOTIFIER_BACKEND_URL: value })
+  const url = (value) => backendUrl({ AGENT_NOTIFIER_BACKEND_URL: value })
   assert.equal(url('https://example.workers.dev/'), 'https://example.workers.dev')
   assert.equal(url('http://127.0.0.1:8787'), 'http://127.0.0.1:8787')
   assert.equal(url('http://localhost:8787/'), 'http://localhost:8787')
@@ -474,7 +474,7 @@ test('セッションのディレクトリは、CLAUDE_CONFIG_DIR に合わせ�
 })
 
 test('再開を送っているあいだに届いた次の確認待ちは、消さない', async (t) => {
-  const marker = join(tmp, '.cache/cc-notifier/waiting/s1')
+  const marker = join(tmp, '.cache/agent-notifier/waiting/s1')
   const notification = { hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'Claude needs your permission to use Bash' }
   let next
   const server = createServer((req, res) => {
@@ -511,11 +511,11 @@ test('前のバージョンのフックが書いた目印（1 つのファイル
   const { server, received, port } = await receiver()
   t.after(() => server.close())
   configure(tmp, `http://127.0.0.1:${port}`)
-  mkdirSync(join(tmp, '.cache/cc-notifier/waiting'), { recursive: true })
-  writeFileSync(join(tmp, '.cache/cc-notifier/waiting/s1'), '')
+  mkdirSync(join(tmp, '.cache/agent-notifier/waiting'), { recursive: true })
+  writeFileSync(join(tmp, '.cache/agent-notifier/waiting/s1'), '')
   await runHook({ hook_event_name: 'PostToolUse', session_id: 's1', cwd: '/x', tool_name: 'Bash' }, tmp)
   assert.deepEqual(received.map((r) => r.body.event), ['resume'])
-  assert.equal(existsSync(join(tmp, '.cache/cc-notifier/waiting/s1')), false)
+  assert.equal(existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')), false)
 })
 
 test('知らないエージェントの名前で呼ばれたら、何も送らない', async (t) => {
