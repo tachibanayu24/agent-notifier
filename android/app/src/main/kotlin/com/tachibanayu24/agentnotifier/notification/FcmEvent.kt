@@ -161,7 +161,7 @@ fun planNotifications(event: FcmEvent, last: LastEvent? = null): List<Notificati
                 if (event.kind == NotifyKind.Done) add(cancelWait(sessionId, at))
                 add(NotificationAction.Show(event, notificationKey(sessionId, event.kind)))
             }
-            // unchanged は、反映されなかった出来事に付いてきた、消えたセッションの知らせ
+            // unchanged は、一覧を取り直させるだけで、このセッションの状態は伝えない
             is FcmEvent.Sync -> if (event.state != "waiting" && event.state != "unchanged") add(cancelWait(sessionId, at))
         }
     }

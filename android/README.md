@@ -57,15 +57,16 @@ notification/
   AgentNotifierMessagingService  receives FCM
   RegistrationWorker             registers the device when the token changes (waits for a connection, retries on failure)
   FcmEvent                       reads data messages and decides which notifications to post and remove (no Android dependency)
-  EventTimes                     the time of the last event applied, per session
+  EventTimes                     the last event applied, per session: its time and the IDs seen at that time
   Notifier                       posts and removes notifications
+  SessionList                    fetches the list and removes the waits that are over
 widget/
   AgentNotifierWidget            the session widget (draws the saved state, nothing else)
   UsageWidget                    the usage widget (likewise)
   WidgetStyle                    the look both widgets share (colors, frame, header)
   AgentNotifierWidgetReceiver    starts periodic sync when the widget is added
   UsageWidgetReceiver            likewise
-  WidgetSyncWorker               fetches /v1/sessions and /v1/usage for the widgets that are placed, and saves the state
+  WidgetSyncWorker               fetches /v1/sessions and /v1/usage for the widgets that are placed, and saves the state; also fetches the list while a wait notification is shown
   WidgetRows                     the text of a session row and its elapsed time (no Android dependency)
   UsageRows                      the text, gauge and projection of a usage row (no Android dependency)
 data/
@@ -85,11 +86,12 @@ data/
 
 Either one makes the widgets sync. Otherwise the widgets sync when added and every 15 minutes (WorkManager).
 
-FCM doesn't guarantee order, so both look at the time of the event (`at`).
+FCM doesn't guarantee order and can deliver a message twice, so both look at the time (`at`) and the ID (`event_id`) of the event.
 
-- The time of the last event applied is remembered per session (`EventTimes`). A message about an earlier event neither posts nor removes that session's notifications.
+- The last event applied is remembered per session (`EventTimes`). A message about an earlier event, or about one already applied, neither posts nor removes that session's notifications.
 - When removing a `wait`, one that was posted by an event later than the removing message stays.
 - The `wait` of a session in `ended` (it left the list) is removed by any message.
+- When the list is reloaded, a `wait` that was shown before the request is removed if its session is no longer in the list or has `notice` false, in case the message that removes it never arrived. With a backend that doesn't send `notice`, only the waits of running sessions are removed.
 - When FCM drops messages it was holding (`onDeletedMessages`), the list is reloaded.
 
 ## Notification channels
