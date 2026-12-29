@@ -118,8 +118,8 @@ app.post('/v1/usage', async (c) => {
   if (!accounts) return c.json({ error: 'invalid usage' }, 400)
   const claimed = await claimAlerts(c.env.DB, accounts, Date.now())
   if (!claimed) return c.json({ error: 'usage is being updated' }, 503)
-  const unsent: Notification[] = []
-  for (const alert of claimed.alerts) if ((await notify(c.env, alert).catch(() => 0)) === 0) unsent.push(alert)
+  const sent = await Promise.all(claimed.alerts.map((alert) => notify(c.env, alert).catch(() => 0)))
+  const unsent = claimed.alerts.filter((_, i) => sent[i] === 0)
   await releaseUnsent(c.env.DB, claimed, unsent)
   return c.json({ ok: true, changed: claimed.changed, notified: claimed.alerts.length - unsent.length })
 })
