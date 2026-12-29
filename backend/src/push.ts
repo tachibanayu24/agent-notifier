@@ -16,6 +16,8 @@ export interface Delivery {
 /** 応答を返したあとに待って送り直すのは、これより短く空ければよいものだけ。Workers が処理を続けられるのは、応答のあと 30 秒まで */
 const SOON_MS = 15_000
 
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
 /** 登録されている全端末へ送る */
 export async function push(env: PushEnv, message: Message): Promise<Delivery> {
   const rows = await env.DB.prepare('SELECT fcm_token FROM devices').all<{ fcm_token: string }>()
@@ -56,7 +58,7 @@ async function pushTo(env: PushEnv, tokens: string[], message: Message): Promise
 export async function retrySoon(env: PushEnv, message: Message, first: Delivery, needed: () => Promise<boolean>): Promise<Delivery> {
   const soon = first.retry.filter((r) => r.afterMs <= SOON_MS)
   if (soon.length === 0) return first
-  await new Promise((resolve) => setTimeout(resolve, waitFor(soon)))
+  await sleep(waitFor(soon))
   if (!(await needed())) return { sent: first.sent, retry: [] }
   const second = await pushTo(env, soon.map((r) => r.token), message)
   return { sent: first.sent + second.sent, retry: [...first.retry.filter((r) => r.afterMs > SOON_MS), ...second.retry] }

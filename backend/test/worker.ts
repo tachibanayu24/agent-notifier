@@ -61,14 +61,18 @@ export function start(t: TestContext, { devices = ['phone'] }: { devices?: strin
   function post(path: string, body: unknown) {
     return request('POST', path, body)
   }
+  /** waitUntil に渡された処理を、その中で渡されたものも含めて終わらせる */
+  async function finish() {
+    while (background.length > 0) await Promise.all(background.splice(0))
+  }
   async function cron() {
     worker.scheduled(null as never, env, ctx)
-    await Promise.all(background.splice(0))
+    await finish()
   }
   /** 応答のあとも続く処理を、間を空ける待ちを飛ばして終わらせる（t.mock.timers で setTimeout を置き換えておく） */
   async function settle() {
     let done = false
-    void Promise.all(background.splice(0)).finally(() => (done = true))
+    void finish().finally(() => (done = true))
     while (!done) {
       t.mock.timers.tick(1000)
       await new Promise(setImmediate)

@@ -65,7 +65,7 @@ npm run typecheck
 
 `event` is one of `start`, `prompt`, `wait`, `resume`, `stop`, `fail`, `end`. `id`, `agent`, `at`, and everything from `workspace` on are optional.
 
-- `id` identifies the event (up to 64 characters). A retry uses the same value. An event with the same ID as the last one applied is dropped, and `applied` in the response is false. Without an `id`, an event with the same `event` and `at` is taken as a retry.
+- `id` identifies the event (up to 64 characters). A retry uses the same value. An event with the same ID as the last one applied, or as another one applied at that same `at`, is dropped, and `applied` in the response is false. Without an `id`, an event with the same `event` and `at` is taken as a retry.
 - `at` is when the event happened on the hook's side, in milliseconds. Events of a session are applied in this order, not the order they arrive, and older ones are dropped (`applied` is false). Without it, the time of arrival is used. The time of an event that arrives for a session with no row (ended, removed from the list, or not created yet) is kept in `absent_sessions` for a day, and no row is created from an earlier event.
 - `alive` lists, per agent, the IDs of the sessions alive on the machine. For each agent present, rows that aren't in the list and have only received events earlier than `at` are removed. Leave out an agent whose list isn't known.
 - `url` is accepted only when it starts with `https://`.
@@ -76,14 +76,14 @@ npm run typecheck
 
 ### `GET /v1/sessions`
 
-Waiting sessions come first, then running (`working`), then idle.
+Waiting sessions come first, then running (`working`), then idle. `notice` tells whether the last event posted a notification that stays until you deal with it (`[WAIT]`, `[FAIL]`).
 
 ```json
 {
   "now": 1797140000000,
   "sessions": [
     {"session_id": "…", "machine": "MacBook", "agent": "claude", "workspace": "…", "name": "…", "cwd": "…",
-     "state": "working", "since": 1797139000000, "url": "https://claude.ai/code/session_…"}
+     "state": "working", "since": 1797139000000, "url": "https://claude.ai/code/session_…", "notice": false}
   ]
 }
 ```
@@ -113,12 +113,12 @@ Only data messages are sent.
 
 | `type` | Contents | Priority |
 |---|---|---|
-| `notify` | `kind`, `title`, `body`, `url`, `session_id`; `agent` for a session's notification and for `[HELP]`; `at` for a session's notification and for `[DOWN]` and `[UP]` | high |
-| `sync` | `session_id`, `state` (`working`, `waiting`, `idle`, `ended`, `unchanged`), `at`, `ended` | normal |
+| `notify` | `kind`, `title`, `body`, `url`, `session_id`; `agent` for a session's notification and for `[HELP]`; `at` for a session's notification and for `[DOWN]` and `[UP]`; `event_id` for a session's notification | high |
+| `sync` | `session_id`, `state` (`working`, `waiting`, `idle`, `ended`, `unchanged`); `at` and `event_id` unless `state` is `unchanged` | normal |
 
-`at` is when the event behind the message happened. FCM doesn't guarantee order, so the app doesn't remove a wait notification that a later event produced. `ended` is the comma-separated IDs of the sessions that left the list with this event; the app removes their wait notifications. FCM data is limited to 4096 bytes, so what doesn't fit in one message, and what was found together with a notification, goes in separate `sync` messages. A `sync` whose `state` is `unchanged` carries only `ended`.
+`at` is when the event behind the message happened, and `event_id` is its ID. FCM doesn't guarantee order, and a message can be delivered twice, so the app uses them to ignore what is older than, or the same as, what it has applied. A session that left the list gets its own `sync` with `state` `ended` when its notification may still be on the phone. A `sync` whose `state` is `unchanged` only makes the widgets reload the list.
 
-A `sync` that only makes the widgets reload the list gets a `collapse_key` and a TTL of 15 minutes, so that only the last one arrives after the phone was unreachable. One that carries `ended`, or follows a wait or a failure, removes a notification on the phone and gets neither.
+A `sync` that only makes the widgets reload the list gets a `collapse_key` and a TTL of 15 minutes, so that only the last one arrives after the phone was unreachable. One that removes a notification on the phone gets neither.
 
 ### Kinds and keys
 
@@ -135,7 +135,9 @@ The `kind` of a `notify` is `done` (finished), `wait` (needs you) or `help` (the
 
 When FCM answers 429 or 5xx, or can't be reached, the message is sent again to the devices it didn't reach.
 
-- What `/v1/events` sends is retried once, after the response has been returned, 10 seconds later (or after `Retry-After`, up to 15 seconds). If a longer wait is needed, as with a 429 without `Retry-After`, it isn't retried there.
-- A session's notification that still reached no device is kept in `sessions.unsent` and sent again by the sweep every five minutes, after the time `Retry-After` asked for. When the next event for that session arrives, it is no longer needed and is discarded.
+- A session's notifications, and the `sync` messages that remove them, are written to D1 (`sessions.unsent`, or `absent_sessions.unsent` for a session that left the list) in the same transaction as the event, and cleared once sent. If the Worker is cut off, or D1 or FCM fails, the sweep every five minutes sends what is left. A message can therefore arrive twice, with the same `event_id`.
+- After a failure they are retried once, after the response has been returned, 10 seconds later (or after `Retry-After`, up to 15 seconds). If a longer wait is needed, as with a 429 without `Retry-After`, the retry is left to the sweep, after the time asked for.
+- When the next event for that session is applied, its message replaces the one that was left. If that event has no notification, a `sync` that removes the earlier one takes its place.
+- A `sync` that only reloads the widgets is retried once and not kept.
 - `[UP]` that reached no device is kept in `heartbeats.unsent` and sent again with the next heartbeat. `[DOWN]` is sent again on the next sweep.
 - `/v1/help` isn't retried. The response has `pushed: 0`, and the caller decides what to do.
