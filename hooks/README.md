@@ -98,6 +98,8 @@ agent-notify help "I need permission to write to the production database"
 | File | Contents |
 |---|---|
 | `agent-notifier-hook.mjs`, `agent-notify.mjs` | Entry points |
+| `decide.mjs` | Decides what to send from the waits and the turn records, without side effects |
+| `turns.mjs` | The records of when each session's main turn started and stopped |
 | `lib.mjs` | Parts common to every agent: configuration, what is sent, the list of live sessions, processes |
 | `agents/index.mjs` | The supported agents, and the fields of an agent's definition |
 | `agents/claude.mjs`, `agents/codex.mjs`, `agents/agy.mjs` | The definition of each agent |

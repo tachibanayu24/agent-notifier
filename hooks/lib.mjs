@@ -154,19 +154,41 @@ export function readWaiting(dir, retries = RETRIES) {
  * エージェントの定義が足した項目も、そのまま残る
  */
 export function addWaiting(dir, { quiet = false, ...entry }) {
-  try {
-    mkdirSync(dir, { recursive: true })
-  } catch {
-    // 前のバージョンのフックが書いたファイルが残っている
-    rmSync(dir, { force: true })
-    mkdirSync(dir, { recursive: true })
+  for (let i = 0; ; i++) {
+    try {
+      mkdirSync(dir, { recursive: true })
+    } catch {
+      // 前のバージョンのフックが書いたファイルが残っている
+      rmSync(dir, { force: true })
+      mkdirSync(dir, { recursive: true })
+    }
+    const since = Date.now()
+    const path = join(dir, `${since}-${process.pid}${quiet ? QUIET : '.json'}`)
+    try {
+      replaceFile(path, JSON.stringify({ message: null, ...entry, since }))
+      return path
+    } catch (e) {
+      // 作ったディレクトリを、最後の待ちを外したほかのフックが、書く前に消した（macOS では EINVAL になることもある）
+      if (i >= RETRIES) throw e
+    }
   }
-  const since = Date.now()
-  const path = join(dir, `${since}-${process.pid}${quiet ? QUIET : '.json'}`)
-  // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.tmp`, JSON.stringify({ message: null, ...entry, since }))
-  renameSync(`${path}.tmp`, path)
-  return path
+}
+
+/** ファイルを書き換える。同時に動くほかのフックに、書きかけを読ませない */
+export function replaceFile(path, text) {
+  const draft = `${path}.${process.pid}.tmp`
+  writeFileSync(draft, text)
+  renameSync(draft, path)
+}
+
+/**
+ * 目印を変えたあとに、その出来事の時刻を取る。返したあとに読んだ目印には、この時刻までにほかのフックが変えたものが、
+ * すべて入っている（同じミリ秒のうちに変えたものを見落とさないように、次のミリ秒まで待つ）
+ */
+export function stamp() {
+  const at = Date.now()
+  while (Date.now() === at);
+  return at
 }
 
 /** 足したばかりの確認待ち（addWaiting が返したファイル）を取り消す。 */
@@ -227,7 +249,13 @@ export function announceWaiting(dir, { file }) {
   }
 }
 
-export const clearWaiting = (dir) => rmSync(dir, { recursive: true, force: true })
+export function clearWaiting(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } catch {
+    // 消しているあいだに、ほかのフックが待ちを書いた。片付けられなくても、出来事は送る
+  }
+}
 
 /**
  * 確認待ちを、`keeps` が true を返すものだけを残して片付ける。残したものを古い順に返す。
@@ -320,10 +348,7 @@ export const trackedDir = (home, agentId) => join(home, '.cache/agent-notifier/s
  */
 export function remember(dir, sessionId, found) {
   mkdirSync(dir, { recursive: true })
-  const path = join(dir, `${sessionId}.json`)
-  // 同時に動くほかのフックに、書きかけを読ませない
-  writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
-  renameSync(`${path}.${process.pid}`, path)
+  replaceFile(join(dir, `${sessionId}.json`), JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
 }
 
 export function forget(dir, sessionId) {

@@ -781,6 +781,18 @@ test('待ちを片付けるときに、一覧を読んだあとに書かれた�
   assert.equal(existsSync(dir), false)
 })
 
+test('ほかのフックが空になったディレクトリを消しているあいだも、待ちを書ける', async () => {
+  const dir = join(tmp, 'waiting/s1')
+  const child = spawn(process.execPath, ['-e', `const fs = require('fs'); process.stdout.write('go'); for (;;) { try { fs.rmdirSync(${JSON.stringify(dir)}) } catch {} Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 0.5) }`])
+  try {
+    await new Promise((resolve) => child.stdout.once('data', resolve))
+    for (let i = 0; i < 3000; i++) rmSync(addWaiting(dir, { actor: '', tool: 'Bash' }))
+  } finally {
+    child.kill()
+    await new Promise((resolve) => child.once('close', resolve))
+  }
+})
+
 test('知らせたことを書き直しているあいだに答えが出ても、目印を残さない', () => {
   const dir = join(tmp, 'waiting/s1')
   addWaiting(dir, waitingFor(request('touch a')))
