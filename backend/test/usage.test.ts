@@ -139,3 +139,12 @@ test('端末へ送れなかった通知は、通知済みにしない', () => {
   const current: Alerted = { ...alerted, 'codex:5h': { level: 100, resets_at: 9000 } }
   assert.deepEqual(withoutUnsent(before, alerted, current, alerts), { ...before, 'codex:5h': { level: 100, resets_at: 9000 } })
 })
+
+test('1 回の POST に同じ枠が 2 つ入っていても、通知は、多いほうの 1 件だけにする', () => {
+  const twice = (...used: number[]) =>
+    parseUsage({ accounts: [{ name: 'claude', windows: used.map((u) => ({ label: '5h', used: u, resets_at: at + 2 * HOUR })) }] })!
+  assert.deepEqual(titles(twice(90, 90), twice(90, 90)), [['[90%] claude 5h'], []])
+  assert.deepEqual(titles(twice(90, 100), twice(90, 100)), [['[100%] claude 5h'], []])
+  // 同じ名前の契約が 2 つあるときも同じ
+  assert.deepEqual(titles([...one(90), ...one(95)]), [['[90%] claude 5h']])
+})

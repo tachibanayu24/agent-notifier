@@ -204,6 +204,18 @@ test('2 回目の途絶えも送れずに復帰したら、端末に残ってい
   assert.deepEqual(backend.sent.slice(before).map((m) => m.data.title), ['[UP] mini'])
 })
 
+test('見回りが重なっても、途絶えを 2 回通知しない', async (t) => {
+  const backend = start(t)
+  await beat(backend)
+  silence(backend, 20 * MIN)
+  await Promise.all([backend.cron(), backend.cron()])
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[DOWN] mini'])
+  // 1 日ごとの再通知も同じ
+  backend.db.query('UPDATE heartbeats SET alerted_at = ?', Date.now() - 25 * 60 * MIN)
+  await Promise.all([backend.cron(), backend.cron()])
+  assert.equal(backend.sent.length, 2)
+})
+
 test('同時に届いたハートビートで、復帰を 2 回通知しない', async (t) => {
   const backend = start(t)
   await beat(backend)

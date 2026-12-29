@@ -98,28 +98,34 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
     Object.entries(alerted).filter(([, a]) => a.resets_at === null || a.resets_at > now),
   )
   const alerts: Notification[] = []
+  // 同じ枠が 2 つ届いたら、多いほうだけを見る。どちらも見ると、同じしきい値を 2 回通知する
+  const windows = new Map<string, { account: UsageAccount; w: UsageWindow }>()
   for (const account of accounts) {
     for (const w of account.windows) {
       // リセットの時刻を過ぎた数字は、取り直せずに残っている前の枠のもの。新しい枠の通知には使わない
       if (w.resets_at !== null && w.resets_at <= now) continue
       const key = windowKey(account.name, w)
-      const before = alerted[key]
-      const done = before && !renewed(before, w) ? before.level : 0
-      const level = ALERT_AT.filter((at) => at <= w.used).pop() ?? 0
-      if (level <= done) {
-        if (before && done === 0) delete next[key]
-        continue
-      }
-      next[key] = { level, resets_at: w.resets_at }
-      const left = w.resets_at !== null && w.resets_at > now ? `リセットまで ${span(w.resets_at - now)}` : null
-      alerts.push({
-        kind: 'wait',
-        title: `[${level}%] ${[account.name, w.label, w.scope].filter(Boolean).join(' ')}`,
-        body: [level >= 100 ? '枠を使い切りました' : null, left].filter(Boolean).join('。') || `${level}% を使いました`,
-        url: '',
-        session_id: `usage:${key}`,
-      })
+      const same = windows.get(key)
+      if (!same || w.used > same.w.used) windows.set(key, { account, w })
     }
+  }
+  for (const [key, { account, w }] of windows) {
+    const before = alerted[key]
+    const done = before && !renewed(before, w) ? before.level : 0
+    const level = ALERT_AT.filter((at) => at <= w.used).pop() ?? 0
+    if (level <= done) {
+      if (before && done === 0) delete next[key]
+      continue
+    }
+    next[key] = { level, resets_at: w.resets_at }
+    const left = w.resets_at !== null && w.resets_at > now ? `リセットまで ${span(w.resets_at - now)}` : null
+    alerts.push({
+      kind: 'wait',
+      title: `[${level}%] ${[account.name, w.label, w.scope].filter(Boolean).join(' ')}`,
+      body: [level >= 100 ? '枠を使い切りました' : null, left].filter(Boolean).join('。') || `${level}% を使いました`,
+      url: '',
+      session_id: `usage:${key}`,
+    })
   }
   return { alerts, alerted: next }
 }
