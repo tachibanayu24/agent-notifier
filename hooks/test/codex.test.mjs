@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -248,6 +248,8 @@ test('会話記録を残さない、Codex が自分で使うセッションは�
   assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/sessions/codex/s1.json')))
 })
 
+// `sqlite3` コマンドが無い環境では、つないだ記録を作れない（フックは URL を付けずに動く）
+const NO_SQLITE = { skip: spawnSync('/usr/bin/sqlite3', ['-version']).status !== 0 && '/usr/bin/sqlite3 が無い' }
 const ENROLLMENTS = 'CREATE TABLE remote_control_enrollments (environment_id TEXT, updated_at INTEGER, remote_control_enabled INTEGER)'
 
 /** ChatGPT アプリにつないだ記録（ID、更新の時刻、有効か）を持つ、Codex のホームディレクトリを作る */
@@ -260,7 +262,7 @@ function enrolledHome(t, rows, file = 'state_5.sqlite') {
   return home
 }
 
-test('ChatGPT アプリにつないだマシンでは、そのセッションを開く URL を付ける', (t) => {
+test('ChatGPT アプリにつないだマシンでは、そのセッションを開く URL を付ける', NO_SQLITE, (t) => {
   const home = enrolledHome(t, [['env_old', 1], ['env_new', 2], [null, 3]])
   assert.equal(codex.url({ CODEX_HOME: home }, { session_id: 's1' }), 'https://chatgpt.com/codex/remote/thread/s1?hostId=env_new')
   assert.equal(codex.url({ CODEX_HOME: home, CODEX_SESSION_ID: 'x1' }, null), 'https://chatgpt.com/codex/remote/thread/x1?hostId=env_new')
@@ -281,7 +283,7 @@ test('ChatGPT アプリにつないだマシンでは、そのセッションを
   assert.equal(codex.url({ CODEX_HOME: home }, { session_id: 's1' }), 'https://chatgpt.com/codex/remote/thread/s1?hostId=env_12')
 })
 
-test('ChatGPT アプリにつないだマシンのフックは、通知に URL を付けて送る', async (t) => {
+test('ChatGPT アプリにつないだマシンのフックは、通知に URL を付けて送る', NO_SQLITE, async (t) => {
   const { received, run } = await setup(t)
   const home = enrolledHome(t, [['env_1', 1]])
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
@@ -295,7 +297,7 @@ test('ChatGPT アプリにつないだマシンのフックは、通知に URL �
   ])
 })
 
-test('セッションの ID が分からないときと、ChatGPT アプリにつないでいないときは、開く先を付けない', (t) => {
+test('セッションの ID が分からないときと、ChatGPT アプリにつないでいないときは、開く先を付けない', NO_SQLITE, (t) => {
   const home = enrolledHome(t, [['env_1', 1]])
   assert.equal(codex.url({ CODEX_HOME: home }, null), null)
   assert.equal(codex.url({ CODEX_HOME: home, CODEX_SESSION_ID: 'a b' }, null), null)
