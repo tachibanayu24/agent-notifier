@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
 import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clearWaitingExcept, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
@@ -17,6 +17,8 @@ let tmp
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'agent-notifier-'))
 })
+// 実行のたびに一時ディレクトリを残すと、node のコピーなどでディスクが埋まる
+afterEach(() => rmSync(tmp, { recursive: true, force: true }))
 
 const prompt = (secondsAgo, extra = {}) => ({
   type: 'user', timestamp: iso(secondsAgo), message: { content: 'やって' }, origin: { kind: 'human' }, ...extra,
@@ -746,9 +748,13 @@ test('目印を書き直せないときも、フックは終わる', { skip: pro
   age(tmp, 6000)
   const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
   chmodSync(dir, 0o555)
-  t.after(() => chmodSync(dir, 0o755))
   const started = Date.now()
-  await run(notice())
+  try {
+    await run(notice())
+  } finally {
+    // 一時ディレクトリの後始末（afterEach）の前に、書き込めるように戻す
+    chmodSync(dir, 0o755)
+  }
   assert.ok(Date.now() - started < 3000)
 })
 

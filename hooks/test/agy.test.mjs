@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { agy, eventFor, isHeadless, isServer, lastMessage, messageFor, normalize, turnSeconds } from '../agents/agy.mjs'
 import { AGENTS } from '../agents/index.mjs'
@@ -16,6 +16,8 @@ let tmp
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'agent-notifier-agy-'))
 })
+// 実行のたびに一時ディレクトリを残すと、node のコピーなどでディスクが埋まる
+afterEach(() => rmSync(tmp, { recursive: true, force: true }))
 
 function transcript(...steps) {
   const path = join(tmp, 'transcript.jsonl')

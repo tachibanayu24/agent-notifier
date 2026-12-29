@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { claude } from '../agents/claude.mjs'
 import { codex } from '../agents/codex.mjs'
@@ -17,6 +17,8 @@ let home
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'agent-notify-')))
 })
+// 実行のたびに一時ディレクトリを残すと、node のコピーなどでディスクが埋まる
+afterEach(() => rmSync(home, { recursive: true, force: true }))
 
 function backend(t, { status = 200, pushed = 1 } = {}) {
   const received = []
