@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -215,8 +215,8 @@ test('始まりから終わりまでを送り、動いているあいだだけ�
   assert.equal(received[2].message, 'Bash')
   assert.ok(received.every((b, i) => i === 0 || b.at >= received[i - 1].at))
   assert.equal(received[4].message, '終わりました')
-  // ChatGPT アプリでこのセッションを開く。起動した側の Claude Code のセッションを開かせない
-  assert.ok(received.every((b) => b.url === 'https://chatgpt.com/codex/remote/thread/s1'))
+  // このマシンを ChatGPT アプリにつないでいないので、開く先は無い。起動した側の Claude Code のセッションを開かせない
+  assert.ok(received.every((b) => b.url === null))
   assert.ok(received.every((b) => b.agent === 'codex'))
   assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/sessions/codex/s1.json')))
 })
@@ -248,10 +248,53 @@ test('会話記録を残さない、Codex が自分で使うセッションは�
   assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/sessions/codex/s1.json')))
 })
 
-test('セッションの ID が分からなければ、開く先を付けない', () => {
-  assert.equal(codex.url({}, null), null)
-  assert.equal(codex.url({ CODEX_SESSION_ID: 'a b' }, null), null)
-  assert.equal(codex.url({}, { session_id: 's1' }), 'https://chatgpt.com/codex/remote/thread/s1')
+/** ChatGPT アプリにつないだ記録を持つ、Codex のホームディレクトリを作る */
+function enrolledHome(t, rows, file = 'state_5.sqlite') {
+  const home = mkdtempSync(join(tmpdir(), 'agent-notifier-codex-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const values = rows.map(([id, at]) => `(${id === null ? 'NULL' : `'${id}'`}, ${at})`).join(', ')
+  const sql = `CREATE TABLE remote_control_enrollments (environment_id TEXT, updated_at INTEGER);${values ? ` INSERT INTO remote_control_enrollments VALUES ${values};` : ''}`
+  execFileSync('sqlite3', [join(home, file), sql])
+  return home
+}
+
+test('ChatGPT アプリにつないだマシンでは、そのセッションを開く URL を付ける', (t) => {
+  const home = enrolledHome(t, [['env_old', 1], ['env_new', 2], [null, 3]])
+  assert.equal(codex.url({ CODEX_HOME: home }, { session_id: 's1' }), 'https://chatgpt.com/codex/remote/thread/s1?hostId=env_new')
+  assert.equal(codex.url({ CODEX_HOME: home, CODEX_SESSION_ID: 'x1' }, null), 'https://chatgpt.com/codex/remote/thread/x1?hostId=env_new')
+  // 番号の大きいデータベースを読む
+  execFileSync('sqlite3', [join(home, 'state_12.sqlite'), "CREATE TABLE remote_control_enrollments (environment_id TEXT, updated_at INTEGER); INSERT INTO remote_control_enrollments VALUES ('env_12', 1);"])
+  assert.equal(codex.url({ CODEX_HOME: home }, { session_id: 's1' }), 'https://chatgpt.com/codex/remote/thread/s1?hostId=env_12')
+})
+
+test('ChatGPT アプリにつないだマシンのフックは、通知に URL を付けて送る', async (t) => {
+  const { received, run } = await setup(t)
+  const home = enrolledHome(t, [['env_1', 1]])
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([
+    { ...base, hook_event_name: 'SessionStart', source: 'startup' },
+    { ...base, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'touch a' } },
+  ], { CODEX_HOME: home })
+  assert.deepEqual(received.map((b) => [b.event, b.url]), [
+    ['start', 'https://chatgpt.com/codex/remote/thread/s1?hostId=env_1'],
+    ['wait', 'https://chatgpt.com/codex/remote/thread/s1?hostId=env_1'],
+  ])
+})
+
+test('セッションの ID が分からないときと、ChatGPT アプリにつないでいないときは、開く先を付けない', (t) => {
+  const home = enrolledHome(t, [['env_1', 1]])
+  assert.equal(codex.url({ CODEX_HOME: home }, null), null)
+  assert.equal(codex.url({ CODEX_HOME: home, CODEX_SESSION_ID: 'a b' }, null), null)
+  assert.equal(codex.url({}, { session_id: 's1' }), null)
+  assert.equal(codex.url({ HOME: join(home, 'none') }, { session_id: 's1' }), null)
+  assert.equal(codex.url({ CODEX_HOME: enrolledHome(t, []) }, { session_id: 's1' }), null)
+  // URL に入れられない値は使わない
+  assert.equal(codex.url({ CODEX_HOME: enrolledHome(t, [['a&b=c', 1]]) }, { session_id: 's1' }), null)
+  // 表が無い（Codex が保存のしかたを変えた）
+  const broken = mkdtempSync(join(tmpdir(), 'agent-notifier-codex-home-'))
+  t.after(() => rmSync(broken, { recursive: true, force: true }))
+  execFileSync('sqlite3', [join(broken, 'state_5.sqlite'), 'CREATE TABLE other (x)'])
+  assert.equal(codex.url({ CODEX_HOME: broken }, { session_id: 's1' }), null)
 })
 
 test('同時に届いた確認待ちを、互いに上書きしない', async (t) => {
