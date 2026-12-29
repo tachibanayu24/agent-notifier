@@ -1,0 +1,66 @@
+# How the hook script works
+
+Notes on what `hooks/agent-notifier-hook.mjs` does and why, for whoever changes it. Which hook becomes which event is in [events.md](events.md).
+
+## Sending
+
+- Every event carries the time the hook was called. The backend applies events in that order.
+- An event the backend didn't receive (no connection, a 5xx) is sent once more, then given up on. `SessionEnd` and Codex's `Interrupt`, which the agent cuts short, aren't retried.
+- Only `https://` destinations are accepted, so the shared secret never travels in plain text. This machine itself (`http://localhost`, `http://127.0.0.1`) is the exception.
+- The session's title comes from `~/.claude/sessions/*.json`, and the workspace's from `cmux workspace list --json`.
+- A subagent's hooks (the input has `agent_id`) send only waits and their answers. A subagent being instructed, finishing or failing isn't the start or the end of the session's turn.
+
+## Waits
+
+PostToolUse is called for every tool run. When there is no wait marker (`~/.cache/agent-notifier/waiting/<session ID>/`), the script ends without reading the configuration or sending anything.
+
+- A marker is written before the configuration and the processes are looked at, so that a hook answering another wait at the same moment doesn't miss this one. It is taken back if the session turns out to be one that isn't sent.
+- Each wait is one file, holding the subagent that waits, the tool's name, a hash of the tool's input and the text of the notification. The input itself isn't written, since a command may contain a token. One file per wait keeps hooks running side by side from overwriting each other.
+- When the same tool runs with the same input in the same place (the main session, or the same subagent), that wait is removed. `resume` is sent only when no wait is left. If waits remain and the one answered was the latest (the one whose text is in the notification), `wait` is sent again with the text of a remaining one.
+- If `resume` couldn't be delivered, the marker is put back and it is sent again on the next tool run.
+
+### Claude Code
+
+- The Notification hook doesn't say whose permission for which tool it is; in 2.1.358 the text is always `Claude needs your permission`. So PermissionRequest, which is called the moment permission is asked, only writes a marker. The Notification about six seconds later rewrites that marker as announced and sends `wait`. A permission answered before the Notification sends nothing.
+    - Which marker a Notification is about: the newest unannounced one written five or more seconds ago (markers of approved tools that are still running are there too).
+    - PermissionRequest has no `tool_use_id`, so waits are matched by the tool's input.
+- When you deny a permission and the turn goes on, no PostToolUse arrives for the denied tool. PostToolBatch, which arrives when every tool requested together in that place has been dealt with, removes all of that place's waits.
+- MCP input requests (`elicitation_dialog`, `elicitation_url_dialog`) are removed by the Notification `elicitation_response`, which arrives on both accept and cancel.
+- When a background subagent finishes, Claude Code starts the main turn with a UserPromptSubmit that begins with `<task-notification>`. If another subagent is waiting, the session stays waiting.
+
+### Codex
+
+- PermissionRequest is called before the permission is handed to the automatic reviewer, and its input doesn't name the reviewer. `wait` is skipped only when both the turn's settings (`turn_context`) and the session's settings (`thread_settings_applied`) in the transcript say automatic reviewer. It is sent when the reviewer was switched mid-turn, or when the transcript can't be read. `~/.codex/config.toml` isn't consulted: in 0.180.0 the automatic reviewer can be on without `approvals_reviewer` being written.
+- PermissionRequest has no `tool_use_id` here either. For commands, waits are matched by the command. For other tools only the name is used, since the input when permission is asked and after the run can differ (`apply_patch` differs in a trailing newline). The question tools are matched by `tool_use_id`.
+- A denial can't be inferred from the next PreToolUse, because the same place runs other tools in parallel while it waits.
+- Subagents keep running after the main turn ends. If one is waiting, the main session's Stop keeps the wait. Hooks aren't called for a subagent that was cut off after a denial, so the wait isn't kept when the transcript has the end of the turn (`turn_aborted`, `task_complete`). A subagent finishing doesn't start a main turn, so when the answer comes the session returns to idle, not running. Sessions whose main turn has stopped are recorded in `~/.cache/agent-notifier/codex-idle/`.
+- There are two question tools: `request_user_input`, which waits for the answer, and `request_user_input_async`, which asks and returns at once. With the latter there is still no answer when the tool ends or the turn ends, so the session stays waiting until your next input and that turn's end isn't sent. A turn that ended more than 30 seconds after the question (it went on working without waiting) sends `wait` again, with the last message as the body.
+
+## Turns and sessions
+
+### Claude Code
+
+- `claude -p` and the Agent SDK are told apart by `entrypoint` in the session file (`sdk-cli` and so on) and aren't sent. `kind` is `interactive` even for `claude -p`. A session connected to Remote Control is sent whatever its `entrypoint`.
+- Live sessions are read from `~/.claude/sessions/`. Directories used through `CLAUDE_CONFIG_DIR` are read too; they are recorded in `~/.cache/agent-notifier/claude-config-dirs/`.
+- The URL a notification opens is built from the environment variable `CLAUDE_CODE_BRIDGE_SESSION_ID`, which is set only while connected to Remote Control.
+
+### Codex
+
+- Codex keeps no list of running sessions, so the script writes one in `~/.cache/agent-notifier/sessions/codex/`. Every agent's events carry the live sessions of each agent. A session whose Codex process couldn't be found is sent as alive until its `end` arrives, or for seven days without an event.
+- `codex` started without arguments calls the hooks under a resident `codex app-server`. Its environment is another terminal's, so no workspace is attached (the title becomes the directory name) and the session's life isn't judged from the process.
+- `codex exec` is told apart by how it was started (`source`, `originator`), on the first line of the transcript, and isn't sent. A session whose transcript can't be read is treated as attended.
+- Sessions Codex runs for itself (suggesting inputs, for example) keep no transcript. A session whose hook input has no transcript path isn't sent.
+- Codex cuts the `Interrupt` and `SessionEnd` hooks off after three seconds at most, whatever `timeout` says. In those two the script doesn't ask cmux and sends with a two-second deadline.
+- `notify` is called not only for `/review` but for ordinary turns and for the turn in which Codex titles the session. On the UserPromptSubmit of a `/review`, the turn is recorded in `~/.cache/agent-notifier/codex-reviews/<turn ID>.json`. Only when the file for `notify`'s `turn-id` exists is it deleted and sent as the end of a turn (`thread-id` is the review's child thread). The end of an ordinary turn is sent by Stop alone.
+- For a machine connected to the ChatGPT app, notifications carry a URL that opens the session in the app: `https://chatgpt.com/codex/remote/thread/<session ID>?hostId=<machine ID>`.
+    - This form isn't documented. It was found among the URL definitions in the ChatGPT app for Android. Without `hostId` the app opens no further than its list of Codex sessions.
+    - The machine's ID is read with the `sqlite3` command from Codex's state database (`remote_control_enrollments.environment_id` in `~/.codex/state_<number>.sqlite`). On a machine where it can't be read, no URL is attached and the notification opens this app.
+    - While the ChatGPT app sees the machine as offline, the session's screen opens but its content doesn't load.
+
+### Antigravity
+
+- Antigravity (`agy`) has no hook for receiving input, so the turn starts before its first model call (`PreInvocation` with `invocationNum` 0). The turn's last message and length are read from the transcript (`transcript.jsonl`). A subagent's conversation (a different `rootConversationId`) is treated as something happening inside the parent conversation's session.
+- There is no hook for the end of a session. The script records the process in `~/.cache/agent-notifier/sessions/agy/`, and a session whose process is gone is removed by the next event from the same machine.
+- A turn cut off by an error or by a limit on model calls or tokens (`terminationReason` `ERROR`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED`) is sent as failed, not finished.
+- `agy -p` (`--print`, `--prompt`) is told apart by the process arguments and isn't sent.
+- The shared server (`agy server start`; not used by default) announces the start of past conversations when it starts, so `start` from the shared server isn't sent. A session connected to it (`agy --server`) stays in the list while the server runs.

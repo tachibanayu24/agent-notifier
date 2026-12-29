@@ -1,54 +1,82 @@
 # backend
 
-Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、セッションの状態を持ち、FCM で Android へ送る。5 分おきの Cron Trigger で、ハートビートが途絶えたマシンを探す。
+A Cloudflare Worker (Hono) with D1. It receives events from the hooks, keeps the state of each session, and sends to Android through FCM. A cron trigger every five minutes looks for machines whose heartbeats stopped and for notifications that couldn't be delivered.
+
+## Deploy
+
+```sh
+npm install
+npx wrangler d1 create agent-notifier     # write the database_id it prints into wrangler.toml
+npm run migrate:remote
+npx wrangler secret put SHARED_SECRET             # make one with: openssl rand -hex 32
+npx wrangler secret put FCM_PROJECT_ID
+npx wrangler secret put FCM_SERVICE_ACCOUNT_JSON  # the service account's JSON, on one line
+npm run deploy
+```
+
+The service account needs permission to send FCM messages for the Firebase project the app is registered in.
+
+When a change adds a migration, run both `npm run migrate:remote` and `npm run deploy`, in that order.
+
+To run it locally, copy `.dev.vars.example` to `.dev.vars`, fill in the values, and run `npm run migrate:local` and `npm run dev`.
+
+## Test
+
+```sh
+npm test           # decision logic (src/events.ts, src/usage.ts, src/heartbeat.ts), applying to D1 (src/sessions.ts) and routes (src/index.ts); D1 is an in-memory SQLite and FCM is faked
+npm run typecheck
+```
 
 ## API
 
-`/v1/*` は `Authorization: Bearer <SHARED_SECRET>` が要る。
+`/v1/*` requires `Authorization: Bearer <SHARED_SECRET>`.
 
-| メソッド | パス | 役割 |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | 生きているかの確認（認証なし） |
-| POST | `/v1/devices/register` | Android が FCM のトークンを登録する。`{device_id, fcm_token, name}` |
-| POST | `/v1/events` | フックが出来事を送る |
-| POST | `/v1/help` | LLM が本人を呼ぶ。`{machine, cwd, message}`、省けるものは `agent`、`workspace`、`session_id`、`url` |
-| GET | `/v1/sessions` | ウィジェットがセッションの一覧を取る |
-| POST | `/v1/usage` | 利用枠を集めるマシンが、契約ごとの利用枠を送る |
-| GET | `/v1/usage` | ウィジェットと、ほかのマシンが利用枠を取る |
-| POST | `/v1/heartbeat` | 見張るマシンが、ハートビートを送る。`{machine}` |
-| DELETE | `/v1/heartbeat/<マシン名>` | マシンを見張りから外す |
+| GET | `/health` | Liveness check, without authentication |
+| POST | `/v1/devices/register` | The app registers its FCM token: `{device_id, fcm_token, name}` |
+| POST | `/v1/events` | The hooks send an event |
+| POST | `/v1/help` | The agent calls you: `{machine, cwd, message}`, and optionally `agent`, `workspace`, `session_id`, `url` |
+| GET | `/v1/sessions` | The app and the widget read the list of sessions |
+| POST | `/v1/usage` | The collecting machine sends the usage of each account |
+| GET | `/v1/usage` | The app, the widget and other machines read the usage |
+| POST | `/v1/heartbeat` | A watched machine sends a heartbeat: `{machine}` |
+| DELETE | `/v1/heartbeat/<machine>` | Stops watching a machine |
 
-`POST /v1/events` の本文。
+### `POST /v1/events`
 
 ```json
 {
-  "id": "出来事ごとの UUID",
+  "id": "a UUID per event",
   "machine": "MacBook",
   "agent": "claude",
   "session_id": "…",
   "event": "stop",
   "at": 1797140000000,
   "cwd": "/path/to/project",
-  "workspace": "ワークスペース名",
-  "name": "セッション名",
+  "workspace": "workspace title",
+  "name": "session title",
   "url": "https://claude.ai/code/session_…",
-  "message": "最後の発言",
+  "message": "the last message",
   "turn_seconds": 600,
-  "alive": {"claude": ["そのマシンで生きている Claude Code のセッションの ID"], "codex": []}
+  "alive": {"claude": ["IDs of the Claude Code sessions alive on that machine"], "codex": [], "agy": []}
 }
 ```
 
-`event` は `start`、`prompt`、`wait`、`resume`、`stop`、`fail`、`end`。`id`、`agent`、`at` と、`workspace` 以降は省ける。
+`event` is one of `start`, `prompt`, `wait`, `resume`, `stop`, `fail`, `end`. `id`, `agent`, `at`, and everything from `workspace` on are optional.
 
-- `id` は、出来事ごとの ID（64 文字まで）。送り直すときは同じ値にする。最後に反映した出来事と同じ ID の出来事は捨てる（`applied` が false になる）。省くと、`event` と `at` が同じものを送り直しとみなす
-- `at` は、出来事がフックの側で起きた時刻（ミリ秒）。同じセッションの出来事は、届いた順ではなくこの順に反映し、古いものは捨てる（応答の `applied` が false になる）。省くと、届いた時刻を使う。行の無いセッション（終わった、一覧から消した、まだ行ができていない）に届いた出来事の時刻は `absent_sessions` に 1 日残し、それより前の出来事で行を作らない
-- `alive` は、エージェントごとの、そのマシンで生きているセッションの ID。入っているエージェントの行のうち、一覧に無く、`at` より前の出来事しか届いていない行を消す。一覧が分からないエージェントは入れない
-- `url` は `https://` で始まるものだけを受け取る
-- 長さの上限は、`machine` が 80、`session_id` が 200（超えると受け取らない）、`workspace` と `name` が 120、`cwd` が 1000、`url` が 500 文字
+- `id` identifies the event (up to 64 characters). A retry uses the same value. An event with the same ID as the last one applied is dropped, and `applied` in the response is false. Without an `id`, an event with the same `event` and `at` is taken as a retry.
+- `at` is when the event happened on the hook's side, in milliseconds. Events of a session are applied in this order, not the order they arrive, and older ones are dropped (`applied` is false). Without it, the time of arrival is used. The time of an event that arrives for a session with no row (ended, removed from the list, or not created yet) is kept in `absent_sessions` for a day, and no row is created from an earlier event.
+- `alive` lists, per agent, the IDs of the sessions alive on the machine. For each agent present, rows that aren't in the list and have only received events earlier than `at` are removed. Leave out an agent whose list isn't known.
+- `url` is accepted only when it starts with `https://`.
+- A row that has received no event for seven days is removed.
+- Length limits: `machine` 80 and `session_id` 200 (rejected beyond that), `workspace` and `name` 120, `cwd` 1000, `url` 500 characters.
 
-`agent` は、セッションを動かしているエージェントの名前（`claude`、`codex`）。バックエンドは一覧を持たず、英小文字、数字、ハイフンの 32 文字までならそのまま保存して返す。
+`agent` is the name of the agent running the session (`claude`, `codex`, `agy`). The backend keeps no list of agents: anything up to 32 characters of lowercase letters, digits and hyphens is stored and returned as it is.
 
-`GET /v1/sessions` の応答。確認待ち、実行中、待機の順に並ぶ。
+### `GET /v1/sessions`
+
+Waiting sessions come first, then running (`working`), then idle.
 
 ```json
 {
@@ -60,7 +88,9 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 }
 ```
 
-`POST /v1/usage` の本文。`GET /v1/usage` は、これに `now` と `updated_at` を足して返す。
+### `POST /v1/usage`, `GET /v1/usage`
+
+`GET` returns what was posted, with `now` and `updated_at` added.
 
 ```json
 {
@@ -73,54 +103,39 @@ Cloudflare Workers（Hono）と D1。フックから出来事を受け取り、�
 }
 ```
 
-`label` は枠の長さ（`5h`、`7d`）、`scope` は枠の対象（モデルの名前など。全体の枠なら null）、`used` は使った割合、`resets_at` は枠がリセットされる時刻（ミリ秒）。`notice` は数字をそのまま信じてはいけない事情、`updated_at` は数字を取った時刻（ミリ秒）。`plan`、`scope`、`resets_at`、`extras`、`notice`、`updated_at` は省ける。
+`label` is the length of the window (`5h`, `7d`), `scope` is what it covers (a model's name, for example; null for the overall window), `used` is the percentage used, and `resets_at` is when the window resets, in milliseconds. `notice` is a reason not to take the numbers at face value, and `updated_at` is when the numbers were taken, in milliseconds. `plan`, `scope`, `resets_at`, `extras`, `notice` and `updated_at` are optional.
 
-利用枠は全体で 1 組だけ持ち、届いた内容で置き換える。送るマシンは 1 台に決める。
+There is one set of usage for everything, replaced by whatever arrives. Pick one machine to send it.
 
-FCM で送るのは data メッセージだけ。
+## FCM messages
 
-| `type` | 中身 | 優先度 |
+Only data messages are sent.
+
+| `type` | Contents | Priority |
 |---|---|---|
-| `notify` | `kind`、`title`、`body`、`url`、`session_id`、セッションの通知では `agent`、セッションと `[DOWN]`、`[UP]` の通知では `at` | high |
-| `sync` | `session_id`、`state`（`working`、`waiting`、`idle`、`ended`、`unchanged`）、`at`、`ended` | normal |
+| `notify` | `kind`, `title`, `body`, `url`, `session_id`; `agent` for a session's notification and for `[HELP]`; `at` for a session's notification and for `[DOWN]` and `[UP]` | high |
+| `sync` | `session_id`, `state` (`working`, `waiting`, `idle`, `ended`, `unchanged`), `at`, `ended` | normal |
 
-`at` は、もとになった出来事が起きた時刻。FCM は届く順を保証しないので、端末は、これより後の出来事で出した確認待ちの通知を消さない。`ended` は、その出来事で一覧から消えたセッションの ID（カンマ区切り）で、端末はそれらの確認待ちの通知を消す。FCM の data は 4096 バイトまでなので、1 通に収まらない分と、通知と一緒に分かった分は、別の `sync` に分けて送る。`state` が `unchanged` の `sync` は、`ended` だけを伝える。
+`at` is when the event behind the message happened. FCM doesn't guarantee order, so the app doesn't remove a wait notification that a later event produced. `ended` is the comma-separated IDs of the sessions that left the list with this event; the app removes their wait notifications. FCM data is limited to 4096 bytes, so what doesn't fit in one message, and what was found together with a notification, goes in separate `sync` messages. A `sync` whose `state` is `unchanged` carries only `ended`.
 
-`sync` のうち、ウィジェットに一覧を取り直させるだけのものには、`collapse_key` と 15 分の TTL を付ける（端末がつながらないあいだに溜まっても、最後の 1 通だけが届く）。`ended` を運ぶものと、確認待ちか失敗のあとのものは、端末に出ている通知を消すので付けない。
+A `sync` that only makes the widgets reload the list gets a `collapse_key` and a TTL of 15 minutes, so that only the last one arrives after the phone was unreachable. One that carries `ended`, or follows a wait or a failure, removes a notification on the phone and gets neither.
 
-FCM が 429 か 5xx を返したときと、つながらなかったときは、送れなかった端末へ送り直す。
+### Kinds and keys
 
-- `/v1/events` の知らせは、応答を返したあとに 10 秒（`Retry-After` が 15 秒までならその長さ）空けて 1 回送り直す。429 で `Retry-After` が無いときのように、それより長く空ける必要があれば送り直さない
-- それでも 1 台にも送れなかったセッションの通知は、`sessions.unsent` に残して、5 分おきの見回りで送り直す（`Retry-After` で指定された長さを空ける）。そのセッションに次の出来事が届いたら、用済みなので捨てる
-- `[UP]` は、1 台にも送れなければ `heartbeats.unsent` に残して、次のハートビートで送り直す。`[DOWN]` は、次の見回りで送り直す
-- `/v1/help` は送り直さず、`pushed` が 0 の応答を返す。呼んだ側が失敗を知って判断する
+The `kind` of a `notify` is `done` (finished), `wait` (needs you) or `help` (the agent called). The app makes each stand out differently. `session_id` is the unit notifications are collected by: one with the same value and the same `kind` replaces the previous one, and a `done` removes the `wait` with the same value. `help` is never removed this way.
 
-`notify` の `kind` は、済んだもの（`done`）、対応が要るもの（`wait`）、LLM が本人を呼んだもの（`help`）。端末は `kind` ごとに目立たせ方を変える。`session_id` は通知をまとめる単位で、同じ値、同じ `kind` の通知は上書きされ、`done` が届くと同じ値の `wait` が消える（`help` は消えない）。
-
-| 通知 | `kind` | `session_id` |
+| Notification | `kind` | `session_id` |
 |---|---|---|
-| `✋ [WAIT]`、`⚠️ [FAIL]`、`[DONE]` | `wait`、`wait`、`done` | セッションの ID |
-| `🆘 [HELP]` | `help` | セッションの ID。セッションの外から呼んだときは `help:<マシン名>:<ディレクトリ>` |
-| `[DOWN]`、`[UP]` | `wait`、`done` | `machine:<マシン名>` |
-| `[90%]`、`[100%]` | `wait` | `usage:<契約>:<枠>` |
+| `✋ [WAIT]`, `⚠️ [FAIL]`, `[DONE]` | `wait`, `wait`, `done` | The session's ID |
+| `🆘 [HELP]` | `help` | The session's ID, or `help:<machine>:<directory>` when called from outside a session |
+| `[DOWN]`, `[UP]` | `wait`, `done` | `machine:<machine>` |
+| `[90%]`, `[100%]` | `wait` | `usage:<account>:<label>`, with `:<scope>` when the window has one |
 
-## 動かす
+### Retries
 
-```sh
-npm install
-npx wrangler d1 create agent-notifier     # 出力の database_id を wrangler.toml に書く
-npm run migrate:remote
-npx wrangler secret put SHARED_SECRET             # openssl rand -hex 32 で作る
-npx wrangler secret put FCM_PROJECT_ID
-npx wrangler secret put FCM_SERVICE_ACCOUNT_JSON  # サービスアカウントの JSON を 1 行で
-npm run deploy
-```
+When FCM answers 429 or 5xx, or can't be reached, the message is sent again to the devices it didn't reach.
 
-手元で動かすときは、`.dev.vars.example` を `.dev.vars` に写して値を入れ、`npm run migrate:local` と `npm run dev` を流す。
-
-## 確かめる
-
-```sh
-npm test           # 判断の部分（src/events.ts、src/usage.ts、src/heartbeat.ts）、D1 に反映する部分（src/sessions.ts）、ルート（src/index.ts）のテスト。D1 はメモリ上の SQLite、FCM は偽の応答で動かす
-npm run typecheck
-```
+- What `/v1/events` sends is retried once, after the response has been returned, 10 seconds later (or after `Retry-After`, up to 15 seconds). If a longer wait is needed, as with a 429 without `Retry-After`, it isn't retried there.
+- A session's notification that still reached no device is kept in `sessions.unsent` and sent again by the sweep every five minutes, after the time `Retry-After` asked for. When the next event for that session arrives, it is no longer needed and is discarded.
+- `[UP]` that reached no device is kept in `heartbeats.unsent` and sent again with the next heartbeat. `[DOWN]` is sent again on the next sweep.
+- `/v1/help` isn't retried. The response has `pushed: 0`, and the caller decides what to do.
