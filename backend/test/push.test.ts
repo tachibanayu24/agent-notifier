@@ -134,7 +134,7 @@ test('通知が用済みになっても、一緒に分かった、消えたセ�
   await backend.post('/v1/events', event('resume', 3))
   const before = backend.sent.length
   await backend.settle()
-  assert.deepEqual(backend.sent.slice(before).map((m) => [m.data.type, m.data.ended]), [['sync', 'dead']])
+  assert.deepEqual(backend.sent.slice(before).map((m) => [m.data.state, m.data.session_id]), [['ended', 'dead']])
 })
 
 test('見回りは、FCM に指定された長さを空けてから送り直す', async (t) => {
@@ -197,6 +197,7 @@ test('ウィジェットを更新させるだけの知らせは、まとめて�
     ['sync', { priority: 'normal', collapse_key: 'sync', ttl: '900s' }],
     ['notify', { priority: 'high' }],
     ['sync', { priority: 'normal' }],
-    ['sync', { priority: 'normal' }],
+    // 端末に通知が残っていないセッションの終わりは、一覧を取り直させるだけ
+    ['sync', { priority: 'normal', collapse_key: 'sync', ttl: '900s' }],
   ])
 })
