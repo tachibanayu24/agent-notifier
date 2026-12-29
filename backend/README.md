@@ -65,7 +65,7 @@ npm run typecheck
 
 `event` is one of `start`, `prompt`, `wait`, `resume`, `stop`, `fail`, `end`. `id`, `agent`, `at`, and everything from `workspace` on are optional.
 
-- `id` identifies the event (up to 64 characters). A retry uses the same value. An event with the same ID as the last one applied, or as another one applied at that same `at`, is dropped, and `applied` in the response is false. Without an `id`, an event with the same `event` and `at` is taken as a retry.
+- `id` identifies the event (up to 64 letters, digits, `_` and `-`; anything else is treated as no `id`). A retry uses the same value. An event with the same ID as the last one applied, or as another one applied at that same `at`, is dropped, and `applied` in the response is false. Without an `id`, an event with the same `event` and `at` is taken as a retry.
 - `at` is when the event happened on the hook's side, in milliseconds. Events of a session are applied in this order, not the order they arrive, and older ones are dropped (`applied` is false). Without it, the time of arrival is used. The time of an event that arrives for a session with no row (ended, removed from the list, or not created yet) is kept in `absent_sessions` for a day, and no row is created from an earlier event.
 - `alive` lists, per agent, the IDs of the sessions alive on the machine. For each agent present, rows that aren't in the list and have only received events earlier than `at` are removed. Leave out an agent whose list isn't known.
 - `session_id` holds letters, digits, `_` and `-` only (rejected otherwise), so that it can't collide with the keys of other notifications (`machine:…`, `usage:…`).

@@ -257,3 +257,10 @@ test('長いディレクトリからの呼び出しも、場所ごとに分け�
   // 末尾が同じ、別の worktree
   assert.notEqual(of(`/a/${'x'.repeat(500)}`), of(`/b/${'x'.repeat(500)}`))
 })
+
+test('出来事の ID は、英数字、_、- だけを受け取る（端末が改行区切りで覚えるので、ほかの文字の ID は無いものとして扱う）', () => {
+  const body = { machine: 'm', session_id: 's', event: 'prompt', cwd: '/x' }
+  assert.equal(parseEvent({ ...body, id: '0b1c-2d_3E' })?.id, '0b1c-2d_3E')
+  assert.equal(parseEvent({ ...body, id: 'a\nb' })?.id, null)
+  assert.equal(parseEvent({ ...body, id: 'a,b' })?.id, null)
+})

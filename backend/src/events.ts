@@ -44,6 +44,12 @@ const MAX_ALIVE = 1000
 const text = (value: unknown, max: number): string | null =>
   typeof value === 'string' && value.length > 0 && value.length <= max ? value : null
 
+/** 出来事の ID。端末が改行区切りで覚えるので、英数字、`_`、`-` だけを受け取る。ほかは、ID の無い出来事として扱う */
+function eventId(value: unknown): string | null {
+  const id = text(value, LIMITS.id)
+  return id !== null && /^[\w-]+$/.test(id) ? id : null
+}
+
 /**
  * セッションの ID。フックと同じく、英数字、`_`、`-` だけを通す。
  * 端末は、通知のまとまりを `machine:`、`usage:`、`help:` で始まる値でも表すので、`:` の入った ID は、ほかの通知と取り違える
@@ -93,7 +99,7 @@ export function parseEvent(body: unknown): HookEvent | null {
   const event = EVENTS.find((e) => e === b.event)
   if (!machine || !session_id || !cwd || !event) return null
   return {
-    id: text(b.id, LIMITS.id),
+    id: eventId(b.id),
     machine,
     agent: agentId(b.agent),
     session_id,
