@@ -6,6 +6,7 @@
 // 任意で AGENT_NOTIFIER_MACHINE）。無いマシンでは何もしない。
 // フックが失敗するとセッションの邪魔になるので、何が起きても黙って成功で終わる。
 
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
@@ -32,6 +33,7 @@ const BUDGET_MS = 9000
 
 /**
  * バックエンドへ送る。届かなかったとき（つながらない、5xx）は、`timeouts` の数だけ試す。
+ * 同じ本文（同じ ID）で送るので、応答だけが失われたときは、バックエンドが重複として捨てる。
  * 確認待ちは、送れないと、本人が気づくまで次の出来事が起きない。
  * `deadline` を過ぎる送信はしない（打ち切られると、黙って成功で終わることも、目印を戻すこともできない）
  */
@@ -129,6 +131,7 @@ async function main() {
   const hurried = event === 'end' || agent.hurried(input)
   const body = buildEvent(sent, input, {
     agent,
+    id: randomUUID(),
     at,
     env: process.env,
     config,

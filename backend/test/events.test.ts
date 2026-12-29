@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp, stateAfter, type HelpRequest, type HookEvent, clip } from '../src/events.ts'
 
 const base: HookEvent = {
+  id: null,
   machine: 'MacBook',
   agent: 'claude',
   session_id: 's1',
@@ -94,6 +95,7 @@ test('形の合わない入力は受け付けない', () => {
 
 test('省かれた項目は null にそろえる', () => {
   assert.deepEqual(parseEvent({ machine: 'm', session_id: 's', event: 'prompt', cwd: '/x' }), {
+    id: null,
     machine: 'm',
     agent: null,
     session_id: 's',
@@ -216,4 +218,10 @@ test('呼び出しにも、呼んだエージェントを付ける', () => {
 test('長い文字列を、絵文字の途中で切らない', () => {
   assert.equal(clip('a😀', 2), 'a')
   assert.equal(clip('a😀', 3), 'a😀')
+})
+
+test('出来事の ID は、無いものと形の合わないものを null にする', () => {
+  const of = (id: unknown) => parseEvent({ machine: 'm', session_id: 's', event: 'stop', cwd: '/x', id })?.id
+  assert.equal(of('0f3c9e3a-0000-4000-8000-000000000000'), '0f3c9e3a-0000-4000-8000-000000000000')
+  for (const id of [undefined, null, '', 3, 'x'.repeat(65)]) assert.equal(of(id), null)
 })

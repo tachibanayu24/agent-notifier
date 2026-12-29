@@ -431,12 +431,13 @@ export function buildHelp(message, { agent, env, config, cwd, workspace }) {
 
 /**
  * バックエンドへ送る内容。
- * `at` は出来事が起きた時刻（ミリ秒）、`name` はセッションの名前、`message` は通知の本文、
+ * `id` は出来事ごとの ID（送り直しをバックエンドが見分けるのに使う）、`at` は出来事が起きた時刻（ミリ秒）、`name` はセッションの名前、`message` は通知の本文、
  * `seconds` は手番にかかった秒数で、手番の終わりにだけ使う。
  * `alive` は、エージェントごとの、生きているセッションの ID。
  */
-export function buildEvent(event, input, { agent, at, env, config, name, workspace, alive, message, seconds }) {
+export function buildEvent(event, input, { agent, id, at, env, config, name, workspace, alive, message, seconds }) {
   return {
+    id,
     machine: machineName(config),
     agent: agent.id,
     session_id: input.session_id,

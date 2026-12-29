@@ -18,6 +18,14 @@ app.get('/health', (c) => c.json({ ok: true, ts: Date.now() }))
 
 app.use('/v1/*', bearerAuth)
 
+// 呼んだ側が応答を待たずに切断しても、最後まで処理する。フックは待つのをやめると同じ出来事を送り直すが、
+// それは重複として捨てるので、最初の処理が途中で止まると通知が失われる
+app.use('/v1/*', async (c, next) => {
+  const done = next()
+  c.executionCtx.waitUntil(done)
+  await done
+})
+
 app.post('/v1/devices/register', async (c) => {
   const raw = await c.req.json<Record<string, unknown>>().catch(() => null)
   const short = (value: unknown, max: number) => (typeof value === 'string' && value.length > 0 && value.length <= max ? value : null)
