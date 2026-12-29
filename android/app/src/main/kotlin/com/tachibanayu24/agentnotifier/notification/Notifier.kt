@@ -35,6 +35,8 @@ object Notifier {
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(channels)
     }
 
+    /** 知らせの受信と、一覧の取り直しから、並んで呼ばれる */
+    @Synchronized
     fun apply(context: Context, actions: List<NotificationAction>) {
         val nm = NotificationManagerCompat.from(context)
         val canceled = mutableSetOf<NotificationKey>()
@@ -60,6 +62,9 @@ object Notifier {
         // （見出しを消すと、端末は、これから出る中身も一緒に消す）
         for (key in emptySummaries(active, shown)) nm.cancel(key.tag, key.id)
     }
+
+    /** 出ている通知ごとの、もとになった出来事の時刻 */
+    fun shownTimes(context: Context): Map<NotificationKey, Long?> = shownTimes(NotificationManagerCompat.from(context))
 
     /** 出ている通知ごとの、もとになった出来事の時刻。時刻の無い通知は null */
     private fun shownTimes(nm: NotificationManagerCompat): Map<NotificationKey, Long?> =

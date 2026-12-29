@@ -30,7 +30,12 @@ data class Session(
     /** その状態になった時刻（ミリ秒） */
     val since: Long,
     val url: String? = null,
-)
+    /** 本人が対応するまで残る通知（`[WAIT]`、`[FAIL]`）を、最後の出来事で出したか。前のバージョンのバックエンドでは null */
+    val notice: Boolean? = null,
+) {
+    /** 端末に `[WAIT]` か `[FAIL]` を残しておくか。分からなければ、消してよいのは実行中のときだけ */
+    val hasNotice: Boolean get() = notice ?: (state != SessionState.Working)
+}
 
 @Serializable(with = SessionStateSerializer::class)
 enum class SessionState(val wire: String) {

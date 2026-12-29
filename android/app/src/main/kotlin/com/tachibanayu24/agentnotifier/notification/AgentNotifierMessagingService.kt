@@ -20,11 +20,7 @@ class AgentNotifierMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         val event = FcmEvent.parse(message.data) ?: return
-        val sessionId = when (event) {
-            is FcmEvent.Notify -> event.sessionId
-            is FcmEvent.Sync -> event.sessionId
-        }
-        Notifier.apply(applicationContext, planNotifications(event, EventTimes.of(applicationContext, sessionId)))
+        Notifier.apply(applicationContext, planNotifications(event, EventTimes.of(applicationContext, event.sessionId)))
         EventTimes.remember(applicationContext, event)
         WidgetSyncWorker.enqueueOnce(applicationContext)
     }

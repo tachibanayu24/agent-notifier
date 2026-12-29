@@ -10,6 +10,7 @@ import com.tachibanayu24.agentnotifier.data.registerDevice
 import com.tachibanayu24.agentnotifier.notification.FcmEvent
 import com.tachibanayu24.agentnotifier.notification.Notifier
 import com.tachibanayu24.agentnotifier.notification.NotifyKind
+import com.tachibanayu24.agentnotifier.notification.fetchSessions
 import com.tachibanayu24.agentnotifier.notification.planNotifications
 import com.tachibanayu24.agentnotifier.widget.UsageAccountRow
 import com.tachibanayu24.agentnotifier.widget.WidgetRow
@@ -122,7 +123,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val client = BackendClientHolder.ensure(getApplication()) ?: return
         if (showIndicator) updateDashboard { it.copy(refreshing = true) }
         val (sessions, usage) = coroutineScope {
-            val sessions = async { client.listSessions() }
+            val sessions = async { fetchSessions(getApplication(), client) }
             val usage = async { client.getUsage() }
             sessions.await() to usage.await()
         }
