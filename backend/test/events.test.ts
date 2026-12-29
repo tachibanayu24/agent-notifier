@@ -225,3 +225,35 @@ test('出来事の ID は、無いものと形の合わないものを null に�
   assert.equal(of('0f3c9e3a-0000-4000-8000-000000000000'), '0f3c9e3a-0000-4000-8000-000000000000')
   for (const id of [undefined, null, '', 3, 'x'.repeat(65)]) assert.equal(of(id), null)
 })
+
+test('セッションの ID は、フックと同じ形のものだけを受け取る', () => {
+  // `,` や `:` を通すと、端末がほかの通知のものと取り違える
+  for (const session_id of ['a,b', 'machine:mini', 'usage:claude:5h', 'a b', 'あ']) {
+    assert.equal(parseEvent({ machine: 'm', session_id, event: 'stop', cwd: '/x' }), null, session_id)
+    // 呼び出しは、セッションの外から呼ばれたものとして出す
+    assert.equal(parseHelp({ machine: 'm', session_id, cwd: '/x', message: '理由' })?.session_id, null, session_id)
+  }
+  assert.equal(parseEvent({ machine: 'm', session_id: '0f3c_9e-3a', event: 'stop', cwd: '/x' })?.session_id, '0f3c_9e-3a')
+})
+
+test('項目がどれも上限まで長くても、FCM の上限（4096 バイト）に収まる', () => {
+  const long = 'あ'.repeat(5000)
+  const raw = {
+    id: 'x'.repeat(64), machine: 'あ'.repeat(80), agent: 'a'.repeat(32), event: 'wait', cwd: `/${long}`, message: long, url: `https://${'a'.repeat(492)}`,
+  }
+  const size = (notification: object) => Buffer.byteLength(Object.entries({ type: 'notify', at: '1797140000000', event_id: raw.id, ...notification }).flat().join(''))
+  for (const workspace of [long, null]) {
+    const event = parseEvent({ ...raw, workspace, session_id: 's'.repeat(200) })!
+    assert.ok(size(notificationFor(event, 2)!) <= 4096)
+    for (const session_id of ['s'.repeat(200), null]) assert.ok(size(helpNotification(parseHelp({ ...raw, workspace, session_id })!, 2)) <= 4096)
+  }
+  // 日本語の URL は、1 文字が 3 バイトになる
+  assert.equal(parseEvent({ ...raw, session_id: 's', url: 'https://example.com/あ' })?.url, null)
+})
+
+test('長いディレクトリからの呼び出しも、場所ごとに分ける', () => {
+  const of = (cwd: string) => helpNotification(parseHelp({ machine: 'm', cwd, message: '理由' })!, 1).session_id
+  assert.notEqual(of(`/${'x'.repeat(500)}/a`), of(`/${'x'.repeat(500)}/b`))
+  // 末尾が同じ、別の worktree
+  assert.notEqual(of(`/a/${'x'.repeat(500)}`), of(`/b/${'x'.repeat(500)}`))
+})

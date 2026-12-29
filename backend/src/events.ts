@@ -44,6 +44,15 @@ const MAX_ALIVE = 1000
 const text = (value: unknown, max: number): string | null =>
   typeof value === 'string' && value.length > 0 && value.length <= max ? value : null
 
+/**
+ * セッションの ID。フックと同じく、英数字、`_`、`-` だけを通す。
+ * 端末は、通知のまとまりを `machine:`、`usage:`、`help:` で始まる値でも表すので、`:` の入った ID は、ほかの通知と取り違える
+ */
+const sessionId = (value: unknown): string | null => {
+  const id = text(value, LIMITS.session_id)
+  return id !== null && /^[\w-]+$/.test(id) ? id : null
+}
+
 /** 長すぎるものは切って受け取る文字列 */
 const cutText = (value: unknown, max: number): string | null =>
   typeof value === 'string' && value.length > 0 ? clip(value, max) : null
@@ -55,10 +64,10 @@ export const clip = (value: string, max: number): string => value.slice(0, max).
 const agentId = (value: unknown): string | null =>
   typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value) ? value : null
 
-/** 端末で開かせる URL。https だけを通す */
+/** 端末で開かせる URL。https だけを通す。FCM の上限に収まる長さか分かるように、ASCII の文字だけにする */
 const httpsUrl = (value: unknown): string | null => {
   const url = text(value, LIMITS.url)
-  return url !== null && /^https:\/\/[^\s]+$/.test(url) ? url : null
+  return url !== null && /^https:\/\/[\x21-\x7e]+$/.test(url) ? url : null
 }
 
 /**
@@ -79,7 +88,7 @@ export function parseEvent(body: unknown): HookEvent | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
   const machine = text(b.machine, LIMITS.machine)
-  const session_id = text(b.session_id, LIMITS.session_id)
+  const session_id = sessionId(b.session_id)
   const cwd = cutText(b.cwd, LIMITS.cwd)
   const event = EVENTS.find((e) => e === b.event)
   if (!machine || !session_id || !cwd || !event) return null
@@ -136,7 +145,7 @@ const LABELS = { done: '[DONE]', wait: '✋ [WAIT]', fail: '⚠️ [FAIL]', help
 function titleFor(label: keyof typeof LABELS, place: Place, machineCount: number): string {
   const name = place.workspace ?? place.cwd.split('/').filter(Boolean).pop() ?? place.machine
   const machine = machineCount > 1 ? ` · ${place.machine}` : ''
-  return `${LABELS[label]} ${name}${machine}`
+  return `${LABELS[label]} ${clip(name, LIMITS.workspace)}${machine}`
 }
 
 export function notificationFor(e: HookEvent, machineCount: number): Notification | null {
@@ -187,9 +196,20 @@ export function parseHelp(body: unknown): HelpRequest | null {
     cwd,
     message,
     workspace: cutText(b.workspace, LIMITS.workspace),
-    session_id: text(b.session_id, LIMITS.session_id),
+    session_id: sessionId(b.session_id),
     url: httpsUrl(b.url),
   }
+}
+
+/** 呼び出しをまとめる単位に、そのまま使うディレクトリの長さの上限 */
+const PLACE_LIMIT = 200
+
+/** 呼び出しをまとめる単位に使う、場所の名前。長いディレクトリは、全体のハッシュ（FNV-1a）を付けて切る */
+function placeOf(cwd: string): string {
+  if (cwd.length <= PLACE_LIMIT) return cwd
+  let hash = 0x811c9dc5
+  for (let i = 0; i < cwd.length; i++) hash = Math.imul(hash ^ cwd.charCodeAt(i), 0x01000193)
+  return `${clip(cwd, PLACE_LIMIT)}#${(hash >>> 0).toString(16)}`
 }
 
 export function helpNotification(h: HelpRequest, machineCount: number): Notification {
@@ -198,7 +218,7 @@ export function helpNotification(h: HelpRequest, machineCount: number): Notifica
     title: titleFor('help', h, machineCount),
     body: cut(h.message),
     url: h.url ?? '',
-    session_id: h.session_id ?? `help:${h.machine}:${h.cwd}`,
+    session_id: h.session_id ?? `help:${h.machine}:${placeOf(h.cwd)}`,
     ...(h.agent === null ? {} : { agent: h.agent }),
   }
 }

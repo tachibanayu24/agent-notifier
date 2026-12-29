@@ -139,3 +139,17 @@ test('端末へ送れなかった通知は、通知済みにしない', () => {
   const current: Alerted = { ...alerted, 'codex:5h': { level: 100, resets_at: 9000 } }
   assert.deepEqual(withoutUnsent(before, alerted, current, alerts), { ...before, 'codex:5h': { level: 100, resets_at: 9000 } })
 })
+
+test('1 回の POST に同じ枠が 2 つ入っていても、通知は、多いほうの 1 件だけにする', () => {
+  const twice = (...used: number[]) =>
+    parseUsage({ accounts: [{ name: 'claude', windows: used.map((u) => ({ label: '5h', used: u, resets_at: at + 2 * HOUR })) }] })!
+  assert.deepEqual(titles(twice(90, 90), twice(90, 90)), [['[90%] claude 5h'], []])
+  assert.deepEqual(titles(twice(90, 100), twice(90, 100)), [['[100%] claude 5h'], []])
+  // 使った割合が同じなら、リセットの時刻が後のほう（新しい枠）で、枠がリセットされたかを見る（届いた順で変わらない）
+  for (const resets of [[null, at + 9 * HOUR], [at + 9 * HOUR, null], [at + HOUR, at + 9 * HOUR], [at + 9 * HOUR, at + HOUR]]) {
+    const accounts = parseUsage({ accounts: [{ name: 'claude', windows: resets.map((resets_at) => ({ label: '5h', used: 90, resets_at })) }] })!
+    assert.equal(usageAlerts({ 'claude:5h': { level: 90, resets_at: at + HOUR } }, accounts, at).alerts.length, 1)
+  }
+  // 同じ名前の契約が 2 つあるときも同じ
+  assert.deepEqual(titles([...one(90), ...one(95)]), [['[90%] claude 5h']])
+})

@@ -154,9 +154,9 @@ async function alertSilentMachines(env: Bindings): Promise<void> {
   const now = Date.now()
   const rows = await env.DB.prepare('SELECT machine, seen_at, alerted_at, unsent FROM heartbeats').all<MachineRow>()
   for (const row of overdue(rows.results ?? [], now)) {
-    // 先に印を付ける。見てから通知するまでのあいだにハートビートが届いていたら、印は付かず、通知もしない
-    const marked = await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1, unsent = NULL WHERE machine = ?2 AND seen_at = ?3')
-      .bind(now, row.machine, row.seen_at)
+    // 先に印を付ける。見てから通知するまでのあいだに、ハートビートが届くか、重なったほかの見回りが印を付けていたら、通知しない
+    const marked = await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1, unsent = NULL WHERE machine = ?2 AND seen_at = ?3 AND alerted_at IS ?4')
+      .bind(now, row.machine, row.seen_at, row.alerted_at)
       .run()
     if (marked.meta.changes === 0) continue
     const sent = await notify(env, downNotification(row, now)).catch(() => 0)
