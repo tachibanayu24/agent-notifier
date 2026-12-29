@@ -81,7 +81,7 @@ FCM で送るのは data メッセージだけ。
 
 | `type` | 中身 | 優先度 |
 |---|---|---|
-| `notify` | `kind`、`title`、`body`、`url`、`session_id`、セッションの通知では `agent`、`at` | high |
+| `notify` | `kind`、`title`、`body`、`url`、`session_id`、セッションの通知では `agent`、セッションと `[DOWN]`、`[UP]` の通知では `at` | high |
 | `sync` | `session_id`、`state`（`working`、`waiting`、`idle`、`ended`、`unchanged`）、`at`、`ended` | normal |
 
 `at` は、もとになった出来事が起きた時刻。FCM は届く順を保証しないので、端末は、これより後の出来事で出した確認待ちの通知を消さない。`ended` は、その出来事で一覧から消えたセッションの ID（カンマ区切り）で、端末はそれらの確認待ちの通知を消す。FCM の data は 4096 バイトまでなので、1 通に収まらない分と、通知と一緒に分かった分は、別の `sync` に分けて送る。`state` が `unchanged` の `sync` は、`ended` だけを伝える。
@@ -92,6 +92,7 @@ FCM が 429 か 5xx を返したときと、つながらなかったときは、
 
 - `/v1/events` の知らせは、応答を返したあとに 10 秒（`Retry-After` が 15 秒までならその長さ）空けて 1 回送り直す。429 で `Retry-After` が無いときのように、それより長く空ける必要があれば送り直さない
 - それでも 1 台にも送れなかったセッションの通知は、`sessions.unsent` に残して、5 分おきの見回りで送り直す（`Retry-After` で指定された長さを空ける）。そのセッションに次の出来事が届いたら、用済みなので捨てる
+- `[UP]` は、1 台にも送れなければ `heartbeats.unsent` に残して、次のハートビートで送り直す。`[DOWN]` は、次の見回りで送り直す
 - `/v1/help` は送り直さず、`pushed` が 0 の応答を返す。呼んだ側が失敗を知って判断する
 
 `notify` の `kind` は、済んだもの（`done`）、対応が要るもの（`wait`）、LLM が本人を呼んだもの（`help`）。端末は `kind` ごとに目立たせ方を変える。`session_id` は通知をまとめる単位で、同じ値、同じ `kind` の通知は上書きされ、`done` が届くと同じ値の `wait` が消える（`help` は消えない）。

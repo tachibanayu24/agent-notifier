@@ -51,6 +51,7 @@ test('途絶えは、対応が要る通知として出す', () => {
     body: 'ハートビートが 17 分途絶えています',
     url: '',
     session_id: 'machine:mini',
+    at: String(now),
   })
 })
 
@@ -61,5 +62,6 @@ test('戻ったら、同じまとまりの済んだ通知として出す（端�
     body: 'ハートビートが 3 時間ぶりに届きました',
     url: '',
     session_id: 'machine:mini',
+    at: String(now),
   })
 })

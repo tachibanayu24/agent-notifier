@@ -8,6 +8,8 @@ export interface MachineRow {
   seen_at: number
   /** 途絶えを最後に通知した時刻（ミリ秒）。ハートビートが届いているあいだは null */
   alerted_at: number | null
+  /** 1 台にも送れなかった復帰の通知（JSON）。無ければ null */
+  unsent: string | null
 }
 
 /** ハートビートがこれだけ途絶えたら通知する。5 分おきのハートビートを 3 回続けて落とした長さ */
@@ -22,7 +24,7 @@ export function parseHeartbeat(body: unknown): string | null {
 }
 
 /** いま途絶えを通知するべきマシン。 */
-export function overdue<T extends MachineRow>(rows: T[], now: number): T[] {
+export function overdue<T extends Pick<MachineRow, 'seen_at' | 'alerted_at'>>(rows: T[], now: number): T[] {
   return rows.filter((r) =>
     r.alerted_at === null ? now - r.seen_at >= ALERT_AFTER_MS : now - r.alerted_at >= REMIND_EVERY_MS,
   )
@@ -30,22 +32,24 @@ export function overdue<T extends MachineRow>(rows: T[], now: number): T[] {
 
 const tag = (machine: string) => `machine:${machine}`
 
-export function downNotification(row: MachineRow, now: number): Notification {
+export function downNotification(row: Pick<MachineRow, 'machine' | 'seen_at'>, now: number): Notification {
   return {
     kind: 'wait',
     title: `[DOWN] ${row.machine}`,
     body: `ハートビートが ${span(now - row.seen_at)}途絶えています`,
     url: '',
     session_id: tag(row.machine),
+    at: String(now),
   }
 }
 
-export function upNotification(row: MachineRow, now: number): Notification {
+export function upNotification(row: Pick<MachineRow, 'machine' | 'seen_at'>, now: number): Notification {
   return {
     kind: 'done',
     title: `[UP] ${row.machine}`,
     body: `ハートビートが ${span(now - row.seen_at)}ぶりに届きました`,
     url: '',
     session_id: tag(row.machine),
+    at: String(now),
   }
 }

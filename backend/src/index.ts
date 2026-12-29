@@ -155,19 +155,26 @@ app.post('/v1/heartbeat', async (c) => {
   if (!machine) return c.json({ error: 'machine required' }, 400)
   const db = c.env.DB
   const now = Date.now()
-  const row = await db
-    .prepare('SELECT machine, seen_at, alerted_at FROM heartbeats WHERE machine = ?')
-    .bind(machine)
-    .first<MachineRow>()
-  await db
-    .prepare(
-      `INSERT INTO heartbeats (machine, seen_at, alerted_at) VALUES (?, ?, NULL)
-       ON CONFLICT(machine) DO UPDATE SET seen_at = excluded.seen_at, alerted_at = NULL`,
-    )
-    .bind(machine, now)
-    .run()
-  const recovered = row !== null && row.alerted_at !== null
-  if (recovered) await notify(c.env, upNotification(row, now))
+  // 前の内容の読み取りと書き込みを 1 つのトランザクションにして、同時に届いたハートビートのうち 1 つだけが通知するようにする
+  const [before] = await db.batch<MachineRow>([
+    db.prepare('SELECT machine, seen_at, alerted_at, unsent FROM heartbeats WHERE machine = ?').bind(machine),
+    db
+      .prepare(
+        `INSERT INTO heartbeats (machine, seen_at, alerted_at) VALUES (?, ?, NULL)
+         ON CONFLICT(machine) DO UPDATE SET seen_at = excluded.seen_at, alerted_at = NULL, unsent = NULL`,
+      )
+      .bind(machine, now),
+  ])
+  const row = before?.results[0]
+  const recovered = row !== undefined && row.alerted_at !== null
+  const up = recovered ? upNotification(row, now) : row?.unsent ? (JSON.parse(row.unsent) as Notification) : null
+  if (up && (await notify(c.env, up).catch(() => 0)) === 0) {
+    // 次のハートビートで送り直す。送れないと、端末に途絶えの通知が残り続ける。もう途絶えを通知していたら、用済み
+    await db
+      .prepare('UPDATE heartbeats SET unsent = ?1 WHERE machine = ?2 AND alerted_at IS NULL')
+      .bind(JSON.stringify(up), machine)
+      .run()
+  }
   return c.json({ ok: true, recovered })
 })
 
@@ -180,18 +187,18 @@ app.delete('/v1/heartbeat/:machine', async (c) => {
 /** ハートビートが途絶えたマシンを通知する。Cron Trigger から呼ばれる */
 async function alertSilentMachines(env: Bindings): Promise<void> {
   const now = Date.now()
-  const rows = await env.DB.prepare('SELECT machine, seen_at, alerted_at FROM heartbeats').all<MachineRow>()
+  const rows = await env.DB.prepare('SELECT machine, seen_at, alerted_at, unsent FROM heartbeats').all<MachineRow>()
   for (const row of overdue(rows.results ?? [], now)) {
     // 先に印を付ける。見てから通知するまでのあいだにハートビートが届いていたら、印は付かず、通知もしない
-    const marked = await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1 WHERE machine = ?2 AND seen_at = ?3')
+    const marked = await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1, unsent = NULL WHERE machine = ?2 AND seen_at = ?3')
       .bind(now, row.machine, row.seen_at)
       .run()
     if (marked.meta.changes === 0) continue
     const sent = await notify(env, downNotification(row, now)).catch(() => 0)
     if (sent > 0) continue
     // 1 台にも送れなかったら印を戻して、次の見回りでもう一度通知する。印だけが残ると、1 日のあいだ気づけない
-    await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1 WHERE machine = ?2 AND alerted_at = ?3')
-      .bind(row.alerted_at, row.machine, now)
+    await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1, unsent = ?4 WHERE machine = ?2 AND alerted_at = ?3')
+      .bind(row.alerted_at, row.machine, now, row.unsent)
       .run()
   }
 }

@@ -13,6 +13,8 @@ export interface Notification {
   session_id: string
   /** 通知のもとになったセッションのエージェント。セッションの通知でないとき、分からないときは項目ごと省く */
   agent?: string
+  /** もとになった出来事が起きた時刻（ミリ秒の数字）。端末は、同じまとまりの、これより前の通知を後から出さない。順序の無いものは省く */
+  at?: string
 }
 
 const UNITS: [number, string][] = [

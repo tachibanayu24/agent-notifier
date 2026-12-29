@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { failure, start } from './worker.ts'
+import { failure, ok, start } from './worker.ts'
 
 const MIN = 60_000
 const wait = { machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'wait', at: 10, cwd: '/x/factory', message: '許可が要ります' }
@@ -119,6 +119,68 @@ test('途絶えを通知したマシンのハートビートが戻ったら、1 
   await backend.cron()
   assert.deepEqual((await backend.post('/v1/heartbeat', { machine: 'mini' })).body, { ok: true, recovered: true })
   assert.deepEqual((await backend.post('/v1/heartbeat', { machine: 'mini' })).body, { ok: true, recovered: false })
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[DOWN] mini', '[UP] mini'])
+})
+
+/** ハートビートが途絶えてから、`ms` ミリ秒たったことにする */
+const silence = (backend: ReturnType<typeof start>, ms: number) => backend.db.query('UPDATE heartbeats SET seen_at = ?', Date.now() - ms)
+const beat = (backend: ReturnType<typeof start>) => backend.post('/v1/heartbeat', { machine: 'mini' })
+
+test('復帰は、1 台にも送れなければ、次のハートビートで送り直す', async (t) => {
+  const backend = start(t)
+  await beat(backend)
+  silence(backend, 3 * 60 * MIN)
+  await backend.cron()
+  backend.fcm = () => failure(503)
+  assert.equal((await beat(backend)).body.recovered, true)
+  assert.equal((await beat(backend)).body.recovered, false)
+  backend.fcm = ok
+  await beat(backend)
+  await beat(backend)
+  const [down, ...ups] = backend.sent.map((m) => m.data)
+  assert.equal(down?.title, '[DOWN] mini')
+  assert.equal(ups.length, 3)
+  // 送り直しても、復帰した時刻と、途絶えていた長さは変わらない
+  for (const up of ups) assert.deepEqual(up, ups[0])
+  assert.equal(ups[0]?.body, 'ハートビートが 3 時間ぶりに届きました')
+  assert.ok(Number(ups[0]?.at) >= Number(down?.at))
+})
+
+test('復帰を送れないまま、もう一度途絶えたら、復帰は送らない', async (t) => {
+  const backend = start(t)
+  await beat(backend)
+  silence(backend, 20 * MIN)
+  await backend.cron()
+  backend.fcm = () => failure(503)
+  await beat(backend)
+  backend.fcm = ok
+  silence(backend, 20 * MIN)
+  await backend.cron()
+  assert.deepEqual(backend.db.query('SELECT unsent FROM heartbeats'), [{ unsent: null }])
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[DOWN] mini', '[UP] mini', '[DOWN] mini'])
+})
+
+test('2 回目の途絶えも送れずに復帰したら、端末に残っている途絶えを消すために、前の復帰を送る', async (t) => {
+  const backend = start(t)
+  await beat(backend)
+  silence(backend, 20 * MIN)
+  await backend.cron()
+  backend.fcm = () => failure(503)
+  await beat(backend)
+  silence(backend, 20 * MIN)
+  await backend.cron()
+  backend.fcm = ok
+  const before = backend.sent.length
+  await beat(backend)
+  assert.deepEqual(backend.sent.slice(before).map((m) => m.data.title), ['[UP] mini'])
+})
+
+test('同時に届いたハートビートで、復帰を 2 回通知しない', async (t) => {
+  const backend = start(t)
+  await beat(backend)
+  silence(backend, 20 * MIN)
+  await backend.cron()
+  await Promise.all([beat(backend), beat(backend)])
   assert.deepEqual(backend.sent.map((m) => m.data.title), ['[DOWN] mini', '[UP] mini'])
 })
 
