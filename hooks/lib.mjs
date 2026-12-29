@@ -2,9 +2,9 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 const TAIL_BYTES = 4_000_000
 
@@ -153,6 +153,37 @@ export function readWaiting(dir, retries = RETRIES) {
   return waiting.length > 0 ? waiting : null
 }
 
+/** 権限を変える。ほかのフックが先に消していても、変えられなくても、出来事は送る */
+function restrict(path, mode) {
+  try {
+    chmodSync(path, mode)
+  } catch {
+    // 権限が変わらないだけ
+  }
+}
+
+/** 前のバージョンが、ほかの利用者にも読める権限で作ったディレクトリなら、中のファイルと、1 つ上のディレクトリも合わせて直す */
+function restrictDir(dir) {
+  try {
+    if ((statSync(dir).mode & 0o077) !== 0) {
+      restrict(dir, 0o700)
+      for (const entry of readdirSync(dir, { withFileTypes: true })) if (entry.isFile()) restrict(join(dir, entry.name), 0o600)
+    }
+    if ((statSync(dirname(dir)).mode & 0o077) !== 0) restrict(dirname(dir), 0o700)
+  } catch {
+    // ほかのフックが消した
+  }
+}
+
+/**
+ * 手元に残すファイルを置くディレクトリを、本人だけが読めるように作る。
+ * 1 つ上のディレクトリの権限も直すので、`~/.cache/agent-notifier` より下のディレクトリだけに使う
+ */
+export function privateDir(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  restrictDir(dir)
+}
+
 /**
  * 確認待ちを 1 件足す。同じところが同じツールで 2 件待つこともあるので、件ごとに別のファイルにする。
  * `message` は通知の本文。ほかの待ちに先に答えが出たときに、残った待ちの本文で通知を出し直すのに使う。
@@ -167,11 +198,11 @@ export function readWaiting(dir, retries = RETRIES) {
 export function addWaiting(dir, { quiet = false, ...entry }) {
   for (let i = 0; ; i++) {
     try {
-      mkdirSync(dir, { recursive: true })
+      privateDir(dir)
     } catch {
       // 前のバージョンのフックが書いたファイルが残っている
       rmSync(dir, { force: true })
-      mkdirSync(dir, { recursive: true })
+      privateDir(dir)
     }
     const since = Date.now()
     const path = join(dir, `${since}-${process.pid}${quiet ? QUIET : '.json'}`)
@@ -185,10 +216,10 @@ export function addWaiting(dir, { quiet = false, ...entry }) {
   }
 }
 
-/** ファイルを書き換える。同時に動くほかのフックに、書きかけを読ませない */
+/** ファイルを、本人だけが読めるように書き換える。同時に動くほかのフックに、書きかけを読ませない */
 export function replaceFile(path, text) {
   const draft = `${path}.${process.pid}.tmp`
-  writeFileSync(draft, text)
+  writeFileSync(draft, text, { mode: 0o600 })
   renameSync(draft, path)
 }
 
@@ -254,6 +285,7 @@ export function announceWaiting(dir, { file }) {
   const path = join(dir, `${Date.now()}-${process.pid}.json`)
   try {
     renameSync(join(dir, file), path)
+    restrictDir(dir)
     return path
   } catch {
     return null
@@ -373,7 +405,7 @@ export const trackedDir = (home, agentId) => join(home, '.cache/agent-notifier/s
  * プロセスが分からなかったときも、分からないセッションがあることを書き残す。
  */
 export function remember(dir, sessionId, found) {
-  mkdirSync(dir, { recursive: true })
+  privateDir(dir)
   replaceFile(join(dir, `${sessionId}.json`), JSON.stringify({ sessionId, pid: found?.pid ?? null, procStart: found?.procStart ?? null }))
 }
 

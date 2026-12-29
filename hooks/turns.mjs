@@ -3,8 +3,9 @@
 // 並んで動くフックが互いの記録を上書きしないように、出来事 1 つを `<時刻>-<プロセス>.<出来事>` の空のファイルで置き、
 // いちばん新しいものだけを残す。
 
-import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { closeSync, openSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { privateDir } from './lib.mjs'
 
 /** 終わりの記録は、遅れて動いたフックが見るので残す。出来事の無いまま、この長さ（ミリ秒）がたったら消す */
 const KEEP_MS = 7 * 24 * 3600_000
@@ -23,8 +24,8 @@ function entries(dir) {
 /** `at` に始まったフックの出来事を書き残す。書けなくても、出来事は送れるように、失敗を無視する */
 export function recordTurn(dir, event, at) {
   try {
-    mkdirSync(dir, { recursive: true })
-    closeSync(openSync(join(dir, `${at}-${process.pid}.${event}`), 'w'))
+    privateDir(dir)
+    closeSync(openSync(join(dir, `${at}-${process.pid}.${event}`), 'w', 0o600))
     for (const name of entries(dir).slice(0, -1)) rmSync(join(dir, name), { force: true })
     if (event === 'end') forgetOld(dirname(dir))
   } catch {

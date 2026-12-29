@@ -8,7 +8,7 @@ import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { autoReviewed, codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
-import { addWaiting, aliveTrackedSessionIds, answered, clearWaitingExcept, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
+import { addWaiting, aliveTrackedSessionIds, announceWaiting, answered, clearWaitingExcept, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
 import { recordTurn } from '../turns.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
@@ -167,6 +167,22 @@ test('確認待ちの本文は、求めている理由。無ければツール�
   assert.equal(waitMessage({ tool_name: 'Bash', tool_input: { command: 'curl -H "Authorization: Bearer secret" https://example.test' } }), 'Bash')
   assert.equal(waitMessage({ tool_name: 'mcp__x__y', tool_input: {} }), 'mcp__x__y')
   assert.equal(waitMessage({}), null)
+})
+
+test('MCP ツールの許可では、引数を載せず、ツールの名前だけを本文にする', () => {
+  for (const tool_name of ['mcp__x__y', 'mcp__codex_apps__calendar__create_event']) {
+    assert.equal(waitMessage({ tool_name, tool_input: { description: '引数の文', questions: [{ question: '引数の問い' }] } }), tool_name)
+  }
+})
+
+test('通信の許可では、送り先をホスト名までにする', () => {
+  const message = (target) => waitMessage({ tool_name: 'Bash', tool_input: { command: 'curl x', description: `network-access ${target}` } })
+  for (const target of ['https://user:hidden@example.test:443/hidden?token=hidden#hidden', 'example.test:443', 'example.test', 'socks5://example.test:1080']) {
+    assert.equal(message(target), 'Bash (example.test)')
+  }
+  assert.equal(message('https://[::1]:443/hidden'), 'Bash ([::1])')
+  // ホスト名を読み取れなければ、ツールの名前だけにする
+  for (const target of ['', 'https://', 'hidden hidden']) assert.equal(message(target), 'Bash')
 })
 
 test('手番の長さは、同じ手番の始まりから数える', () => {
@@ -524,6 +540,34 @@ test('同時に届いた確認待ちを、互いに上書きしない', async (t
   await Promise.all(['a', 'b', 'c', 'd'].map((id) => hook(wait(id))))
   assert.equal(received.length, 4)
   assert.deepEqual(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')).map((w) => w.actor).sort(), ['a', 'b', 'c', 'd'])
+})
+
+/** 権限の下 3 桁 */
+const modeOf = (path) => (statSync(path).mode & 0o777).toString(8)
+
+test('手元に残すファイルとディレクトリは、本人だけが読めるように作る', () => {
+  const root = join(tmp, 'cache')
+  const wait = addWaiting(join(root, 'waiting/s1'), { actor: '', tool: 'Bash' })
+  remember(join(root, 'sessions/codex'), 's1', null)
+  recordTurn(join(root, 'turns/s1'), 'stop', 1)
+  const [turn] = readdirSync(join(root, 'turns/s1'))
+  for (const file of [wait, join(root, 'sessions/codex/s1.json'), join(root, 'turns/s1', turn)]) assert.equal(modeOf(file), '600', file)
+  for (const dir of ['waiting', 'waiting/s1', 'sessions', 'sessions/codex', 'turns', 'turns/s1']) assert.equal(modeOf(join(root, dir)), '700', dir)
+})
+
+test('前のバージョンが作った目印の権限を、次に触れたときに直す', () => {
+  const dir = join(tmp, 'waiting/s1')
+  const loosen = (path) => {
+    chmodSync(path, 0o644)
+    for (const d of [dir, dirname(dir)]) chmodSync(d, 0o755)
+  }
+  const quiet = addWaiting(dir, { actor: '', tool: 'Bash', quiet: true })
+  loosen(quiet)
+  const announced = announceWaiting(dir, readWaiting(dir)[0])
+  assert.deepEqual([announced, dir, dirname(dir)].map(modeOf), ['600', '700', '700'])
+  loosen(announced)
+  addWaiting(dir, { actor: '', tool: 'Bash', quiet: true })
+  assert.deepEqual([announced, dir, dirname(dir)].map(modeOf), ['600', '700', '700'])
 })
 
 test('同じツールの確認待ち 2 件に、同時に答えが出ても、どちらも外す', () => {
