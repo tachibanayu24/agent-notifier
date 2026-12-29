@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { autoReviewed, codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
 import { addWaiting, aliveTrackedSessionIds, answered, clearWaitingExcept, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
+import { recordTurn } from '../turns.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -654,26 +655,12 @@ test('本体が止まったあとに届いたサブエージェントの確認�
   assert.deepEqual(received.slice(3).map((b) => b.event), ['prompt', 'wait', 'resume'])
 })
 
-test('サブエージェントのフックは、本体の手番が止まっているかどうかを書き換えない', () => {
-  const where = { home: tmp, env: {} }
-  const main = { session_id: 's1', transcript_path: transcript(meta()) }
-  const idle = (event) => codex.open(event === 'wait' || event === 'resume' ? { ...main, agent_id: 'a' } : main, event, where).idle()
-  assert.deepEqual(['prompt', 'wait', 'stop', 'wait', 'resume', 'prompt', 'resume'].map(idle), [false, false, true, true, true, false, false])
-  // 答えのフックが調べたあとに本体が止まったことも、読み直せば分かる
-  const session = codex.open({ ...main, agent_id: 'a' }, 'resume', where)
-  codex.open(main, 'stop', where)
-  assert.equal(session.idle(), true)
-  codex.open(main, 'end', where)
-  const files = readdirSync(join(tmp, '.cache/agent-notifier/codex-idle'))
-  assert.deepEqual(files, [])
-})
-
 test('本体が止まるのと並んで答えが出ても、最後は待機に戻る', async (t) => {
   const { received, run } = await setup(t)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
   const { ask, ran } = subagentWait()
   await run([ask])
-  // Stop のフックが、待ちの一覧を読んでから、止まったことを書き残すまでのあいだを長くする
+  // Stop のフックが、待ちの一覧を読んでから、目印を片付けるまでのあいだを長くする
   const bin = join(tmp, 'bin')
   mkdirSync(bin)
   writeFileSync(join(bin, 'ps'), '#!/bin/sh\nsleep 1.5\n', { mode: 0o755 })
@@ -692,6 +679,122 @@ test('本体が止まるのと並んで答えが出ても、最後は待機に�
   await run([{ ...base, hook_event_name: 'UserPromptSubmit' }, ask])
   await during(ran, ask)
   assert.deepEqual(received.map((b) => b.event), ['prompt', 'wait', 'resume', 'wait'])
+})
+
+/** 起きた時刻の順で、最後の出来事（バックエンドに残る状態） */
+const latest = (received) => received.reduce((a, b) => (b.at >= a.at ? b : a)).event
+
+/** `ps` を遅くした環境。フックが、始まってから目印を変えるまでのあいだを長くする */
+function slowed() {
+  const bin = join(tmp, 'slow-bin')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, 'ps'), '#!/bin/sh\ntouch "$HOME/ps-called"\nsleep 1.5\n', { mode: 0o755 })
+  return { PATH: `${bin}:/usr/bin:/bin` }
+}
+/** `slowed` の環境で動かしたフックが、プロセスを調べ始めるまで待つ */
+async function reached() {
+  const limit = Date.now() + 10_000
+  while (!existsSync(join(tmp, 'ps-called')) && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 20))
+}
+
+test('並んで届いた答えのうち、先に始まったほうが遅れても、すべて答えたら再開になる', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1', tool_name: 'Bash' }
+  const ask = (id) => ({ ...base, hook_event_name: 'PermissionRequest', agent_id: id, tool_input: { description: `${id} の理由` } })
+  const ran = (id) => ({ ...base, hook_event_name: 'PostToolUse', agent_id: id, tool_input: {} })
+  await run([ask('a'), ask('b')])
+  const slow = run([ran('a')], slowed())
+  await reached()
+  await run([ran('b')])
+  await slow
+  assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'wait', 'resume'])
+  assert.equal(latest(received), 'resume')
+})
+
+test('送る前に答えが出た確認待ちは、送らない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1', tool_name: 'Bash', tool_input: { command: 'touch a' } }
+  const slow = run([{ ...base, hook_event_name: 'PermissionRequest' }], slowed())
+  await reached()
+  await run([{ ...base, hook_event_name: 'PostToolUse' }])
+  await slow
+  assert.deepEqual(received.map((b) => b.event), ['resume'])
+})
+
+test('前の手番の終わりが遅れて、次の入力が確認待ちを先に片付けても、実行中のままにする', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1', tool_name: 'Bash', tool_input: {} }
+  await run([{ ...base, hook_event_name: 'PermissionRequest' }])
+  const slow = run([{ ...base, hook_event_name: 'Stop' }], slowed())
+  await reached()
+  await run([{ ...base, hook_event_name: 'UserPromptSubmit' }])
+  await slow
+  assert.equal(received.length, 3)
+  assert.equal(latest(received), 'prompt')
+})
+
+test('求めているあいだに本人が止めた許可は、確認待ちとして送らない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1', tool_name: 'Bash', tool_input: {} }
+  const turns = join(tmp, '.cache/agent-notifier/turns/s1')
+  // 目印を書くのが遅れて、止めた手番のフックが片付けられなかった
+  const slow = run([{ ...base, hook_event_name: 'PermissionRequest' }], slowed())
+  await reached()
+  recordTurn(turns, 'stop', Date.now())
+  await slow
+  assert.deepEqual(received, [])
+  assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')), null)
+})
+
+test('遅れた /review の終わりで、次の手番の確認待ちを片付けない', async (t) => {
+  const { received, run } = await setup(t)
+  const { prompt, done } = review()
+  await run([prompt])
+  const [name] = readdirSync(join(tmp, '.cache/agent-notifier/codex-reviews'))
+  const path = join(tmp, '.cache/agent-notifier/codex-reviews', name)
+  const saved = readFileSync(path)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't2', tool_name: 'Bash', tool_input: {} }
+  await run([{ ...base, hook_event_name: 'UserPromptSubmit' }, { ...base, hook_event_name: 'PermissionRequest' }])
+  // notify が、次の入力の前にレビューのファイルを取っていた
+  writeFileSync(path, saved)
+  await run([done, { ...base, hook_event_name: 'PostToolUse' }])
+  assert.deepEqual(received.map((b) => b.event), ['prompt', 'prompt', 'wait', 'resume'])
+})
+
+test('次の手番に続くサブエージェントの確認待ちを、遅れた前の手番の終わりで消さない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([subagentWait().ask])
+  const slow = run([{ ...base, hook_event_name: 'Stop' }], slowed())
+  await reached()
+  await run([{ ...base, hook_event_name: 'UserPromptSubmit' }])
+  await slow
+  assert.deepEqual(received.map((b) => b.event), ['wait'])
+})
+
+test('/review の終わりが遅れても、次の手番の状態を変えない', async (t) => {
+  const { received, run } = await setup(t)
+  const { prompt, done } = review()
+  const next = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't2' }
+  const { ask, ran } = subagentWait()
+  // notify が、レビューのファイルを取ってから遅れた
+  const during = async (...inputs) => {
+    received.length = 0
+    rmSync(join(tmp, 'ps-called'), { force: true })
+    await run([prompt])
+    const slow = run([done], slowed())
+    await reached()
+    await run(inputs)
+    await slow
+  }
+  await during({ ...next, hook_event_name: 'UserPromptSubmit' })
+  assert.equal(latest(received), 'prompt')
+  await run([ask, ran])
+  assert.equal(latest(received), 'resume')
+  // 次の手番がもう止まっていたら、答えのあとは待機に戻す
+  await during({ ...next, hook_event_name: 'UserPromptSubmit' }, { ...next, hook_event_name: 'Stop' })
+  await run([ask, ran])
+  assert.equal(latest(received), 'stop')
 })
 
 test('1 つの答えで、同じツールの待ちを 2 件外さない', () => {

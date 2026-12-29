@@ -4,11 +4,25 @@ Notes on what `hooks/agent-notifier-hook.mjs` does and why, for whoever changes 
 
 ## Sending
 
-- Every event carries the time the hook was called. The backend applies events in that order.
+- Every event carries a time, and the backend applies events in that order. How the time is taken is in [Order](#order).
 - An event the backend didn't receive (no connection, a 5xx) is sent once more, then given up on. `SessionEnd` and Codex's `Interrupt`, which the agent cuts short, aren't retried.
 - Only `https://` destinations are accepted, so the shared secret never travels in plain text. This machine itself (`http://localhost`, `http://127.0.0.1`) is the exception.
 - The session's title comes from `~/.claude/sessions/*.json`, and the workspace's from `cmux workspace list --json`.
 - A subagent's hooks (the input has `agent_id`) send only waits and their answers. A subagent being instructed, finishing or failing isn't the start or the end of the session's turn.
+
+## Order
+
+Hooks run side by side, and any of them can be slow. So that the last state the backend keeps reflects every answer and every wait, a hook goes in this order (`decide.mjs` makes the decision, without side effects):
+
+1. Change the records: add or remove wait markers; for a turn's start or end, also write it down in `~/.cache/agent-notifier/turns/<session ID>/` (`turns.mjs`).
+2. Take the event's time, and wait for the next millisecond.
+3. Read the records again and decide what to send.
+
+A later time has therefore seen every change made before it.
+
+- A start or an end of a turn whose hook was overtaken, by the hook of a later start or end or by a new wait, carries the time its hook was called instead, so it doesn't override what came after. If a wait that outlived the turn is still there, nothing is sent.
+- An answer whose turn ended while its hook was running sends nothing: the end of the turn is sent by its own hook.
+- A `wait` whose marker is gone by step 3 has been answered already and isn't sent.
 
 ## Waits
 
@@ -33,7 +47,7 @@ PostToolUse is called for every tool run. When there is no wait marker (`~/.cach
 - PermissionRequest is called before the permission is handed to the automatic reviewer, and its input doesn't name the reviewer. `wait` is skipped only when both the turn's settings (`turn_context`) and the session's settings (`thread_settings_applied`) in the transcript say automatic reviewer. It is sent when the reviewer was switched mid-turn, or when the transcript can't be read. `~/.codex/config.toml` isn't consulted: in 0.180.0 the automatic reviewer can be on without `approvals_reviewer` being written.
 - PermissionRequest has no `tool_use_id` here either. For commands, waits are matched by the command. For other tools only the name is used, since the input when permission is asked and after the run can differ (`apply_patch` differs in a trailing newline). The question tools are matched by `tool_use_id`.
 - A denial can't be inferred from the next PreToolUse, because the same place runs other tools in parallel while it waits.
-- Subagents keep running after the main turn ends. If one is waiting, the main session's Stop keeps the wait. Hooks aren't called for a subagent that was cut off after a denial, so the wait isn't kept when the transcript has the end of the turn (`turn_aborted`, `task_complete`). A subagent finishing doesn't start a main turn, so when the answer comes the session returns to idle, not running. Sessions whose main turn has stopped are recorded in `~/.cache/agent-notifier/codex-idle/`.
+- Subagents keep running after the main turn ends. If one is waiting, the main session's Stop keeps the wait. Hooks aren't called for a subagent that was cut off after a denial, so the wait isn't kept when the transcript has the end of the turn (`turn_aborted`, `task_complete`). A subagent finishing doesn't start a main turn, so when the answer comes the session returns to idle, not running. Whether the main turn has stopped is read from the records in `~/.cache/agent-notifier/turns/`.
 - There are two question tools: `request_user_input`, which waits for the answer, and `request_user_input_async`, which asks and returns at once. With the latter there is still no answer when the tool ends or the turn ends, so the session stays waiting until your next input and that turn's end isn't sent. A turn that ended more than 30 seconds after the question (it went on working without waiting) sends `wait` again, with the last message as the body.
 
 ## Turns and sessions

@@ -8,9 +8,9 @@
 // - 動いているセッションの一覧をファイルに残さないので、フックが自分で書く
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, fingerprint, forget, processArgs, readTail, remember, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, findAncestor, fingerprint, forget, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, trackedDir } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 const SESSION_ENV = 'CODEX_SESSION_ID'
@@ -28,9 +28,6 @@ const ASYNC_QUESTION_TOOL = 'request_user_input_async'
 const sessionsDir = (home) => trackedDir(home, 'codex')
 /** 終わりを待っている `/review` の手番を書き残すディレクトリ。手番 1 つを、手番の ID を名前にした 1 ファイルで置く */
 const reviewsDir = (home) => join(home, '.cache/agent-notifier/codex-reviews')
-
-/** 本体の手番が止まっているセッションを書き残すディレクトリ。セッション 1 つを、ID を名前にした空のファイルで置く */
-const idleDir = (home) => join(home, '.cache/agent-notifier/codex-idle')
 
 /** ChatGPT のアプリのツール。レビュアーをアプリごとに変えられて、どちらに回るかが会話記録からは分からない */
 const APP_TOOL = 'mcp__codex_apps__'
@@ -203,11 +200,11 @@ export function reviewMessage(text) {
   }
 }
 
-/** 終わりを待っている `/review` の手番を書き残す。終わりを送るときに使う、フックの入力の項目だけを残す */
-function rememberReview(dir, { session_id, turn_id, transcript_path, cwd }) {
+/** 終わりを待っている `/review` の手番を書き残す。終わりを送るときに使う、フックの入力の項目と、手番が始まった時刻を残す */
+function rememberReview(dir, { session_id, turn_id, transcript_path, cwd }, started_at) {
   if (!ID.test(turn_id ?? '')) return
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, `${turn_id}.json`), JSON.stringify({ session_id, turn_id, transcript_path, cwd }))
+  replaceFile(join(dir, `${turn_id}.json`), JSON.stringify({ session_id, turn_id, transcript_path, cwd, started_at }))
 }
 
 /** このセッションの `/review` を、もう待たない。止めたときの Interrupt の `turn_id` は入力のものと違うので、セッションで探す */
@@ -284,20 +281,6 @@ export function sessionUrl(env, input) {
   return host ? `https://chatgpt.com/codex/remote/thread/${id}?hostId=${host}` : null
 }
 
-/**
- * 本体の手番が止まっているかを調べる関数を返す。セッションごとの空のファイルで書き残し、本体の出来事だけが書き換える
- * （並んで動くサブエージェントのフックは、読むだけにする）。
- * サブエージェントが終わっても、止まった本体の手番は始まらない
- */
-function idleState(dir, sessionId, event) {
-  const path = join(dir, sessionId)
-  if (event === 'stop') {
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(path, '')
-  } else if (['start', 'prompt', 'end'].includes(event)) rmSync(path, { force: true })
-  return () => existsSync(path)
-}
-
 /** 常駐の `codex app-server` のコマンドラインか */
 export const isDaemon = (args) => /(^|\s)app-server(\s|$)/.test(args)
 
@@ -314,23 +297,23 @@ export const codex = {
   turnSeconds,
   url: sessionUrl,
   notified,
+  subagentsOutliveTurn: true,
   // Codex は、この 2 つのフックを長くても 3 秒で打ち切る
   hurried: (input) => input.hook_event_name === 'Interrupt' || input.hook_event_name === 'SessionEnd',
-  open(input, event, { home }) {
+  open(input, event, { home }, at = Date.now()) {
     // 会話記録を残さないセッションは、Codex が自分で使うもの（入力の候補を作る、など）。人が向き合っていない
     if (!input.transcript_path || isHeadless(input.transcript_path)) return false
     // `notify` で届いた終わりは、自分の手番を消してある。すぐあとに始まった、次の `/review` を消さない
     if (['prompt', 'stop', 'end'].includes(event) && !input.notified) forgetReviews(reviewsDir(home), input.session_id)
-    if (event === 'prompt' && isReview(input.transcript_path)) rememberReview(reviewsDir(home), input)
+    if (event === 'prompt' && isReview(input.transcript_path)) rememberReview(reviewsDir(home), input, at)
     const dir = sessionsDir(home)
     // 引数なしで起動した codex は、常駐の `codex app-server` にセッションを任せる。フックはその子として動くので、
     // 環境変数は、最初に常駐のプロセスを起動した端末のもの。プロセスも、セッションが終わっても生き続ける
     const process = findAncestor([codex.command])
     const daemon = process !== null && isDaemon(processArgs(process.pid))
-    const idle = idleState(idleDir(home), input.session_id, event)
     if (event === 'end') forget(dir, input.session_id)
     else remember(dir, input.session_id, daemon ? null : process)
-    return { name: null, detached: daemon, idle }
+    return { name: null, detached: daemon }
   },
   aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),
 }
