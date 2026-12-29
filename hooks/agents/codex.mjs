@@ -118,7 +118,7 @@ export function remoteHostId(env) {
       .filter((name) => /^state_\d+\.sqlite$/.test(name))
       .sort((a, b) => parseInt(b.slice(6), 10) - parseInt(a.slice(6), 10))[0]
     if (!db) return null
-    const sql = 'SELECT environment_id FROM remote_control_enrollments WHERE environment_id IS NOT NULL ORDER BY updated_at DESC LIMIT 1'
+    const sql = 'SELECT environment_id FROM remote_control_enrollments WHERE environment_id IS NOT NULL AND remote_control_enabled IS NOT 0 ORDER BY updated_at DESC LIMIT 1'
     const id = execFileSync('sqlite3', [...SQLITE_OPTIONS, join(home, db), sql], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
     return ID.test(id) ? id : null
   } catch {
