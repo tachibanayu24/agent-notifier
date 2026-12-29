@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isPermanentlyInvalidToken } from '../src/fcm.ts'
+import { isPermanentlyInvalidToken, retryAfterMs } from '../src/fcm.ts'
 
 const body = (status: string, errorCode?: string, message = '') =>
   JSON.stringify({ error: { status, message, details: errorCode ? [{ errorCode }] : [] } })
@@ -29,4 +29,14 @@ test('送り先の設定の誤りで返る 404 では、端末を消さない', 
 test('一時的な失敗では、端末を消さない', () => {
   assert.equal(isPermanentlyInvalidToken(500, body('INTERNAL')), false)
   assert.equal(isPermanentlyInvalidToken(429, body('RESOURCE_EXHAUSTED')), false)
+})
+
+test('送り直すまでに空ける長さは、FCM の指定に従い、10 秒より短くしない', () => {
+  const now = Date.parse('2026-12-29T00:00:00Z')
+  assert.equal(retryAfterMs(503, null, now), 10_000)
+  assert.equal(retryAfterMs(429, null, now), 60_000)
+  assert.equal(retryAfterMs(429, '12', now), 12_000)
+  assert.equal(retryAfterMs(503, '0', now), 10_000)
+  assert.equal(retryAfterMs(503, 'Tue, 29 Dec 2026 00:02:00 GMT', now), 120_000)
+  assert.equal(retryAfterMs(429, 'soon', now), 60_000)
 })

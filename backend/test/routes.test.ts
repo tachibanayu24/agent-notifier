@@ -76,6 +76,7 @@ test('呼び出しは、届いた台数を答える（0 台なら、呼んだ側
 })
 
 test('FCM が無効と答えた端末だけを消す', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const backend = start(t, { devices: ['gone', 'busy', 'phone'] })
   backend.fcm = ({ token }) => (token === 'gone' ? failure(404, 'UNREGISTERED') : token === 'busy' ? failure(503) : Response.json({}))
   assert.equal((await backend.post('/v1/events', wait)).body.pushed, 1)

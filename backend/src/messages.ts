@@ -7,6 +7,11 @@ export interface Message {
   data: Record<string, string>
   /** high は寝ている端末も起こす。通知を出さない知らせは normal */
   priority: 'high' | 'normal'
+  /**
+   * 端末に届く前に次の知らせができたら、新しいほうだけを届ければよいか。ウィジェットに一覧を取り直させるだけの知らせで true。
+   * 端末に出ている通知を消す知らせは、失われると通知が残るので、まとめない
+   */
+  collapsible?: boolean
 }
 
 /** FCM の data は、キーと値を合わせて 4096 バイトまで。少し余裕を見る */
@@ -37,7 +42,7 @@ export function joinWithin(ids: string[], limit: number): string[] {
  */
 export function messagesFor(
   event: Pick<HookEvent, 'session_id' | 'at'>,
-  result: { state: State | null; applied: boolean; changed: boolean; ended: string[] },
+  result: { state: State | null; applied: boolean; changed: boolean; clearsNotice: boolean; ended: string[] },
   notification: Notification | null,
   now: number,
 ): Message[] {
@@ -45,6 +50,8 @@ export function messagesFor(
   const sync = (state: string, ended?: string): Message => ({
     data: { type: 'sync', session_id: event.session_id, state, at, ...(ended ? { ended } : {}) },
     priority: 'normal',
+    // 消えたセッションは、このあとで先頭のメッセージに載せることがある
+    ...(ended || result.clearsNotice || result.ended.length > 0 ? {} : { collapsible: true }),
   })
   const first: Message | null = notification
     ? { data: { type: 'notify', ...notification, at }, priority: 'high' }
