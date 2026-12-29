@@ -120,7 +120,7 @@ object Notifier {
         val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val size = (48 * context.resources.displayMetrics.density).toInt()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        drawable.setTint(agent.brand?.toArgb() ?: if (night) Color.WHITE else Color.BLACK)
+        if (!agent.multicolor) drawable.setTint(agent.brand?.toArgb() ?: if (night) Color.WHITE else Color.BLACK)
         drawable.setBounds(0, 0, size, size)
         drawable.draw(Canvas(bitmap))
         return bitmap
