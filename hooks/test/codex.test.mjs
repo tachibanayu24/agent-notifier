@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { autoReviewed, codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
@@ -17,6 +17,8 @@ let tmp
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'agent-notifier-codex-'))
 })
+// 実行のたびに一時ディレクトリを残すと、node のコピーなどでディスクが埋まる
+afterEach(() => rmSync(tmp, { recursive: true, force: true }))
 
 const meta = (source = 'cli', originator = 'codex-tui') => ({ type: 'session_meta', payload: { id: 's1', source, originator } })
 const started = (turn_id, secondsAgo) => ({
