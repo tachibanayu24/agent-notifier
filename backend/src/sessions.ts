@@ -100,9 +100,12 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
   const notice = notification && pending(notifyData(notification, origin))
   const clear = pending(syncData(event.session_id, state ?? 'ended', origin))
 
-  /** この出来事を、もう反映したか。`id` と `at` は、値の番号 */
-  const seen = (idParam: string, atParam: string) =>
-    `(sessions.event_id IS ${idParam} OR (sessions.event_at = ${atParam} AND EXISTS (SELECT 1 FROM json_each(COALESCE(sessions.event_ids, '[]')) WHERE value = ${idParam})))`
+  /**
+   * この出来事を、もう反映したか。`event_ids` には、最後に反映した時刻の出来事だけが入っている。
+   * 時刻を送らない出来事は、送り直すと時刻が変わるので、時刻は比べない
+   */
+  const seen = (idParam: string) =>
+    `(sessions.event_id IS ${idParam} OR EXISTS (SELECT 1 FROM json_each(COALESCE(sessions.event_ids, '[]')) WHERE value = ${idParam}))`
   /** 同じ時刻に反映した出来事の ID に、この出来事を足す */
   const addId = (idParam: string, atParam: string) =>
     `CASE WHEN sessions.event_at = ${atParam} THEN json_insert(COALESCE(sessions.event_ids, json_array(sessions.event_id)), '$[#]', ${idParam}) ELSE json_array(${idParam}) END`
@@ -145,7 +148,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
           `UPDATE sessions SET state = ${waiting('?3', 'state')}, since = ${waiting('?4', 'since')}, updated_at = ?4, event_at = ?2,
              event_ids = ${addId('?5', '?2')}, event_id = ${waiting('?5', 'event_id')}, event = ${waiting('?6', 'event')},
              unsent = ${waiting('?7', 'unsent')}
-           WHERE session_id = ?1 AND event_at <= ?2 AND NOT ${seen('?5', '?2')} RETURNING session_id, state, unsent`,
+           WHERE session_id = ?1 AND event_at <= ?2 AND NOT ${seen('?5')} RETURNING session_id, state, unsent`,
         )
         .bind(event.session_id, at, state, now, id, event.event, clear),
     )
@@ -166,7 +169,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
              event_ids = ${addId('?11', '?10')}, event_id = excluded.event_id, event = excluded.event,
              since = CASE WHEN sessions.state = excluded.state THEN sessions.since ELSE excluded.since END,
              state = excluded.state
-           WHERE excluded.event_at >= sessions.event_at AND NOT ${seen('?11', '?10')}
+           WHERE excluded.event_at >= sessions.event_at AND NOT ${seen('?11')}
            RETURNING session_id, state, unsent`,
         )
         .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at, id, event.event, notice, clear),
@@ -228,7 +231,8 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
       : null
   const others = removals.flatMap((i) =>
     rowsOf<{ session_id: string; unsent: string | null }>(results[i - 1]).flatMap((row): Pending[] =>
-      row.unsent === null ? [] : [{ table: 'absent_sessions', session_id: row.session_id, json: row.unsent }],
+      // 前に消えたときの知らせが残っていたら、見回りに任せる（送ってよい時刻がまだ来ていないかもしれない）
+      row.unsent === null || (JSON.parse(row.unsent) as Unsent).data.event_id !== id ? [] : [{ table: 'absent_sessions', session_id: row.session_id, json: row.unsent }],
     ),
   )
   const ended = [

@@ -28,8 +28,14 @@ export const notifyData = (notification: Notification, { id, at }: Origin): Reco
   event_id: id,
 })
 
-/** セッションの状態を伝える data。`unchanged` は、状態を伝えず、一覧を取り直させるだけにする */
-export const syncData = (sessionId: string, state: State | 'ended' | 'unchanged', { id, at }: Origin): Record<string, string> => ({
+/**
+ * 状態を伝えず、一覧を取り直させるだけの data。
+ * 時刻を付けると、端末がそのセッションの出来事として覚え、まだ届いていない通知を古いものとして捨てる
+ */
+export const refreshData = (sessionId: string): Record<string, string> => ({ type: 'sync', session_id: sessionId, state: 'unchanged' })
+
+/** セッションの状態を伝える data */
+export const syncData = (sessionId: string, state: State | 'ended', { id, at }: Origin): Record<string, string> => ({
   type: 'sync',
   session_id: sessionId,
   state,

@@ -3,7 +3,7 @@ import { bearerAuth } from './auth.ts'
 import { deliver, deliverPending, refreshWidgets } from './delivery.ts'
 import { helpNotification, notificationFor, orderSessions, parseEvent, parseHelp } from './events.ts'
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat.ts'
-import { syncData } from './messages.ts'
+import { refreshData, syncData } from './messages.ts'
 import type { Notification } from './notification.ts'
 import { notify, type PushEnv } from './push.ts'
 import { HAS_NOTICE, applyEvent, sweep, type SessionRow } from './sessions.ts'
@@ -65,7 +65,7 @@ app.post('/v1/events', async (c) => {
   let pushed = 0
   if (own) pushed = await deliver(c.env, own, later)
   else if (changed) {
-    const data = syncData(event.session_id, selfChanged ? (state ?? 'ended') : 'unchanged', origin)
+    const data = selfChanged ? syncData(event.session_id, state ?? 'ended', origin) : refreshData(event.session_id)
     pushed = await refreshWidgets(c.env, data, later)
   }
   return c.json({ ok: true, state, applied, notified: applied && notification !== null, pushed })

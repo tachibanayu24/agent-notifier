@@ -124,6 +124,15 @@ test('同じミリ秒に別の出来事が挟まっても、送り直しを反�
   assert.deepEqual(states(db), { s: 'working' })
 })
 
+test('時刻の無い再開を送り直しても、そのあいだに起きた確認待ちを捨てない', async () => {
+  const db = database()
+  await applyEvent(db, event('s', 'prompt', 50), 50)
+  const resume = withId('r', { ...event('s', 'resume', 0), at: null })
+  assert.equal((await applyEvent(db, resume, 100)).applied, true)
+  assert.equal((await applyEvent(db, resume, 200)).applied, false)
+  assert.equal((await applyEvent(db, withId('w', event('s', 'wait', 150)), 210)).applied, true)
+})
+
 test('同じミリ秒の出来事の ID を、一部が同じ別の ID と取り違えない', async () => {
   const db = database()
   for (const id of ['a,b', 'a', '"a"', 'b']) assert.equal((await applyEvent(db, withId(id, event('s', 'wait', 100)), 100)).applied, true, id)

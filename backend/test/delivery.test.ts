@@ -122,8 +122,30 @@ test('古い再開が遅れて届いても、終わった手番を実行中に�
   backend.sent.length = 0
   await backend.post('/v1/events', event('resume', 310, { alive: { claude: ['s1'] } }))
   assert.deepEqual(sent(backend), [['unchanged', 's1']])
+  // 時刻も伝えない（伝えると、まだ届いていない失敗の通知を、端末が古いものとして捨てる）
+  assert.equal(backend.sent[0]?.data.at, undefined)
   // それより前に起きた確認待ちは、あとから届いても反映しない
   assert.equal((await backend.post('/v1/events', event('wait', 250))).body.applied, false)
+})
+
+test('長く空けるように指定された知らせを、同じセッションがまた落ちたときに、すぐ送らない', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
+  const backend = start(t)
+  await backend.post('/v1/events', event('wait', 100, { session_id: 'dead' }))
+  await backend.settle()
+  backend.fcm = () => failure(429, undefined, { 'Retry-After': '3600' })
+  await backend.post('/v1/events', event('prompt', 200, { alive: { claude: ['s1'] } }))
+  await backend.settle()
+  await backend.post('/v1/events', event('prompt', 300, { session_id: 'dead' }))
+  await backend.settle()
+  backend.fcm = ok
+  backend.sent.length = 0
+  await backend.post('/v1/events', event('prompt', 400, { alive: { claude: ['s1'] } }))
+  await backend.settle()
+  assert.deepEqual(sent(backend).filter(([, id]) => id === 'dead'), [])
+  t.mock.timers.setTime(Date.now() + 3600_000)
+  await backend.cron()
+  assert.deepEqual(sent(backend).filter(([, id]) => id === 'dead'), [['ended', 'dead']])
 })
 
 test('一覧に、本人が対応するまで残る通知が出ているかを付ける', async (t) => {
