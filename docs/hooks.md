@@ -5,7 +5,7 @@ Notes on what `hooks/agent-notifier-hook.mjs` does and why, for whoever changes 
 ## Sending
 
 - Every event carries the time the hook was called. The backend applies events in that order.
-- An event the backend didn't receive (no connection, a 5xx) is sent once more, then given up on.
+- An event the backend didn't receive (no connection, a 5xx) is sent once more, then given up on. `SessionEnd` and Codex's `Interrupt`, which the agent cuts short, aren't retried.
 - Only `https://` destinations are accepted, so the shared secret never travels in plain text. This machine itself (`http://localhost`, `http://127.0.0.1`) is the exception.
 - The session's title comes from `~/.claude/sessions/*.json`, and the workspace's from `cmux workspace list --json`.
 - A subagent's hooks (the input has `agent_id`) send only waits and their answers. A subagent being instructed, finishing or failing isn't the start or the end of the session's turn.
@@ -15,7 +15,7 @@ Notes on what `hooks/agent-notifier-hook.mjs` does and why, for whoever changes 
 PostToolUse is called for every tool run. When there is no wait marker (`~/.cache/agent-notifier/waiting/<session ID>/`), the script ends without reading the configuration or sending anything.
 
 - A marker is written before the configuration and the processes are looked at, so that a hook answering another wait at the same moment doesn't miss this one. It is taken back if the session turns out to be one that isn't sent.
-- Each wait is one file, holding the subagent that waits, the tool's name and a hash of the tool's input. The input itself isn't written, since a command may contain a token. One file per wait keeps hooks running side by side from overwriting each other.
+- Each wait is one file, holding the subagent that waits, the tool's name, a hash of the tool's input and the text of the notification. The input itself isn't written, since a command may contain a token. One file per wait keeps hooks running side by side from overwriting each other.
 - When the same tool runs with the same input in the same place (the main session, or the same subagent), that wait is removed. `resume` is sent only when no wait is left. If waits remain and the one answered was the latest (the one whose text is in the notification), `wait` is sent again with the text of a remaining one.
 - If `resume` couldn't be delivered, the marker is put back and it is sent again on the next tool run.
 

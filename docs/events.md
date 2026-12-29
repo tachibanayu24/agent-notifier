@@ -23,11 +23,11 @@ The hook script turns what happens in a session into one of seven events. The ba
     - A turn whose length can't be told (the transcript can't be read) is notified
 - When a Claude Code turn stops only to wait for a subagent or a workflow, no `stop` is sent and the session stays running. `[DONE]` comes when the turn that resumes on their completion ends. Background commands and monitors don't count, since some never end (`tail -f`).
 - The body of a notification is the first 300 characters of the last message. For a wait it is Claude Code's notification text, Codex's reason for asking (or the tool's name), or the question. The command about to run is left out, since it may contain a token.
-- The workspace is the title of the cmux workspace, or the directory name outside cmux.
+- The workspace is the title of the workspace in [cmux](https://github.com/manaflow-ai/cmux), a terminal app for running agents side by side, or the directory name outside it.
 - An event that changes the state without a notification still sends a data message, so the widgets redraw.
 - The machine's name is shown in titles and in the widget only when there are two or more machines.
 - Events are applied in the order they happened on the machine, not the order they arrived. An older event that arrives late is dropped.
-- A session that died without sending `end` is removed by the list of live sessions that comes with the next event from the same machine. The list is sent per agent, and rows of an agent whose list couldn't be read are kept.
+- A session that died without sending `end` is removed by the list of live sessions that comes with the next event from the same machine. The list is sent per agent, and rows of an agent whose list couldn't be read are kept. A row that has had no event for seven days is removed.
 - Sessions nobody is sitting at aren't sent: `claude -p`, the Agent SDK, `codex exec`, `agy -p`. A background Claude Code session is sent, since it waits for your answer.
     - Claude Code is told apart by how the session was started (`sdk-cli` and so on, in the session file), Codex by the first line of the transcript, Antigravity by the process arguments. A session that can't be read is treated as attended.
 - In Claude Code, a wait is notified after a few seconds without an answer. In Codex it is notified the moment permission is asked.

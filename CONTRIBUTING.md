@@ -12,15 +12,17 @@ Each part is built and tested on its own.
 | `backend/` | Node.js, `npm install` | `npm test` and `npm run typecheck` |
 | `android/` | A JDK (Android Studio's works) and the Android SDK | `./gradlew testDebugUnitTest` and `./gradlew lintDebug` |
 
-None of the tests needs a Cloudflare account, a Firebase project or a phone: D1 is an in-memory SQLite and FCM is faked. Building the app does need a `google-services.json`; see [android/README.md](android/README.md).
+None of the tests needs a Cloudflare account, a Firebase project or a phone: D1 is an in-memory SQLite and FCM is faked. Building and testing the app do need a `google-services.json` (a placeholder will do for the tests); see [android/README.md](android/README.md).
 
 ## Before opening a pull request
 
-1. The tests of the part you changed pass. A change to what is notified, or when, comes with a test: the judgments live in functions without side effects so that they can be tested.
+1. The tests of the part you changed pass. A change to what is notified, or when, comes with a test: the decision logic lives in functions without side effects so that it can be tested.
 2. The hook script still can't fail the agent: it exits with 0 whatever happens, prints nothing the agent didn't ask for, and returns at once when there is nothing to send. It runs on every tool call.
 3. A change to a D1 table comes with a migration, and works while the old hooks and the old app are still out there.
 4. If notifications, the list or a widget look different, replace the images in `docs/`.
 5. The documentation says what the code now does: [docs/events.md](docs/events.md) for what each agent's hooks become, the part's README for the rest.
+
+6. Code comments and commit messages are in Japanese, like the surrounding code; documentation is in English.
 
 ## Scope
 

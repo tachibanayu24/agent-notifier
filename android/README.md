@@ -104,4 +104,4 @@ The settings of each kind are in `NotifyKind` (`notification/FcmEvent.kt`). None
 
 Importance and vibration can't be changed from the app once a channel exists; the user changes them in the system settings. To change them in code, change the channel's ID.
 
-Android bundles an app's notifications into one group. The app makes its own groups, one per kind and agent (`kind:<kind>:<agent>`), each with a summary notification, so that a `help` or a `wait` isn't buried in a bundle of `done`. Each notification shows its agent's logo as the large icon. The summary of a group that has become empty is removed on the next message or when the app is opened.
+Android bundles an app's notifications into one group. The app makes its own groups, one per kind and agent (`kind:<kind>:<agent>`, or `kind:<kind>` for notifications without an agent such as `[DOWN]`), each with a summary notification, so that a `help` or a `wait` isn't buried in a bundle of `done`. Each notification shows its agent's logo as the large icon. The summary of a group that has become empty is removed on the next message or when the app is opened.

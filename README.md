@@ -20,11 +20,11 @@
 ## Features
 
 - **Three kinds of notification.** `[DONE]` when a turn that took a minute or more ends, `✋ [WAIT]` when a session stops for a permission or a question, and `🆘 [HELP]` when the agent decides on its own to call you. Each kind has its own channel and vibration. None of them makes a sound.
-- **Tap to open the session.** A Claude Code notification opens that session in the Claude app, and a Codex one opens it in the ChatGPT app, where you can answer.
-- **Every session at a glance.** The widget and the app list the sessions on all your machines, waiting ones first, each with its agent's logo, workspace and title.
+- **Tap to open the session.** A Claude Code notification opens that session in the Claude app when it is connected to Remote Control, and a Codex one opens it in the ChatGPT app when the machine is connected to it. That's where you answer.
+- **Every session at a glance.** The widget and the app list the sessions on all your machines, waiting ones first, each with its agent's logo and workspace (and the session's title, for Claude Code).
 - **Notifications that clear themselves.** Answer on the computer and the `[WAIT]` on the phone goes away. A session that crashed without saying goodbye disappears from the list.
 - **Only sessions someone is sitting at.** `claude -p`, the Agent SDK, `codex exec` and `agy -p` are left out. Subagents report only when they wait for you.
-- **Usage limits.** A second widget shows how much of each plan's window is used, when it resets, and where you'll end up at the current pace. You're notified at 90% and 100%.
+- **Usage limits.** A second widget shows how much of each plan's window is used, when it resets, and a warning when the current pace would go over it. You're notified at 90% and 100%.
 - **A machine that went quiet.** An always-on machine that stops sending heartbeats gets a `[DOWN]`, and an `[UP]` when it's back.
 - **Read-only on purpose.** It doesn't approve, type or end anything. That is what the agents' own remote features are for; this tells you when to open them.
 - **Yours alone.** The backend runs on your own Cloudflare account and your own Firebase project. There's no shared service and no telemetry.
@@ -37,7 +37,7 @@
   </tr>
   <tr>
     <td valign="top"><strong>The app</strong>: sessions and usage on one screen, refreshed every 30 seconds while it's open.</td>
-    <td valign="top"><strong>Widgets</strong>: the same rows on the home screen, updated the moment something changes.</td>
+    <td valign="top"><strong>Widgets</strong>: the same rows on the home screen. Sessions update with each event, and everything syncs every 15 minutes.</td>
   </tr>
 </table>
 
@@ -49,7 +49,7 @@
 | `✋ [WAIT] workspace` | The session waits for a permission or an answer | Heads-up, two vibrations |
 | `⚠️ [FAIL] workspace` | The turn ended in an error | Heads-up, two vibrations |
 | `🆘 [HELP] workspace` | The agent ran `agent-notify help "…"` | Heads-up, three long vibrations |
-| `[90%] plan window`, `[100%] …` | A usage window reached the threshold | Heads-up, two vibrations |
+| `[90%] account window`, `[100%] …` | A usage window reached the threshold | Heads-up, two vibrations |
 | `[DOWN] machine`, `[UP] machine` | Heartbeats stopped for 15 minutes, or came back | Heads-up for `[DOWN]`, in the list for `[UP]` |
 
 The body is the first 300 characters of the agent's last message, or what it is asking. The command it wants to run is never included, since it may contain a token. Notifications are grouped by kind and by agent, so a `[WAIT]` isn't buried under finished turns.
@@ -65,11 +65,11 @@ The body is the first 300 characters of the agent's last message, or what it is 
 | Tap opens the session | With Remote Control | On machines connected to the ChatGPT app | – |
 | Session title | ✓ | – | – |
 
-The gaps are things the agent doesn't tell its hooks. [docs/events.md](docs/events.md) has the full list, per agent.
+The gaps come from what each agent exposes. [docs/events.md](docs/events.md) has the full list, per agent.
 
 ## Set up
 
-You need a Cloudflare account (Workers and D1), a Firebase project for FCM, an Android phone, and Node.js on each machine that runs agents. Do these in order:
+You need a Cloudflare account (Workers and D1), a Firebase project for FCM, an Android phone, and Node.js 22 or later on each machine that runs agents (macOS or Linux). Do these in order:
 
 1. **Backend.** Create the D1 database, set three secrets and deploy the Worker: [backend/README.md](backend/README.md).
 2. **App.** Build it with your `google-services.json` and install it over USB: [android/README.md](android/README.md).
@@ -112,7 +112,7 @@ flowchart LR
   NOTI -- "tap" --> APP["Claude app / ChatGPT app"]
 ```
 
-- **Hooks.** One script is registered for the agent's hooks. An adapter per agent turns what the hook was given into one of seven events (`start`, `prompt`, `wait`, `resume`, `stop`, `fail`, `end`) and posts it. It never fails the agent: it always exits with 0, and gives up after a retry.
+- **Hooks.** One script is registered for the agent's hooks. An adapter per agent turns what the hook was given into one of seven events (`start`, `prompt`, `wait`, `resume`, `stop`, `fail`, `end`) and posts it. It never fails the agent: it always exits with 0, and gives up after one retry at most.
 - **Backend.** Keeps one row per session in D1, applies events in the order they happened rather than the order they arrived, decides whether an event is worth a notification, and sends FCM data messages. A cron trigger every five minutes looks for machines that went quiet and for notifications that couldn't be delivered.
 - **App.** Turns data messages into notifications, removes the ones that no longer apply, and redraws the widgets.
 
@@ -122,6 +122,8 @@ backend/    the Worker: API, session state, FCM
 android/    the app: notifications, widgets, the session list
 docs/       events per agent, hook internals, usage and heartbeats, adding an agent
 ```
+
+The app's own text (settings, channel names, the bodies of `[DOWN]` and usage notifications) and the output of `agent-notify` are in Japanese for now.
 
 ## Documentation
 

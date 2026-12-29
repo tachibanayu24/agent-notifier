@@ -8,7 +8,7 @@ Notifies an Android phone when Claude Code, Codex and Antigravity sessions finis
 - Don't commit the shared secret, the FCM service account key, the Worker's URL, `google-services.json` or `local.properties`. Don't print their values to the terminal or to logs.
     - Don't display files that hold them (`backend/.dev.vars`, `android/local.properties`, `android/app/google-services.json`, `~/.config/agent-notifier/env`) with `cat`, `sed`, `grep` and the like, even to mask the values line by line: the service account key spans several lines, and the lines after the first slip through. Read the key names with a script that parses the file and prints names only.
 - The hook script never fails the agent: exit code 0, and nothing on standard output except the reply an agent's hooks require (Antigravity). It is called on every tool run, so end at once when there is nothing to send.
-- Put judgments (which event notifies what) in functions without side effects, and test them.
+- Put decision logic (which event notifies what) in functions without side effects, and test them.
     - `backend/`: `npm test`, `npm run typecheck`
     - `hooks/`: `node --test "test/*.test.mjs"`
     - `android/`: `./gradlew testDebugUnitTest`
