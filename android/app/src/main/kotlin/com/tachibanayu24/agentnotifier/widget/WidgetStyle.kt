@@ -7,11 +7,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
+import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
+import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.background
@@ -41,7 +45,8 @@ import com.tachibanayu24.agentnotifier.R
 internal val Frame = Color(0xFF3B4261)
 internal val Panel = Color(0xFF1A1B26)
 internal val Rule = Color(0xFF292E42)
-internal val WaitingTint = Color(0xFF2E2A2D)
+/** 確認待ちの行の地。半透明の地に重ねるので、こちらも半透明 */
+internal val WaitingTint = Color(0x33E0AF68)
 internal val Orange = Color(0xFFFF9E64)
 internal val Ink = Color(0xFFC0CAF5)
 internal val Muted = Color(0xFF737AA2)
@@ -68,23 +73,19 @@ internal fun mono(color: Color, size: Int, bold: Boolean = false) = TextStyle(
 internal fun openAppIntent(context: Context) = Intent(context, MainActivity::class.java)
     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
-/** 枠線つきの地。外側の箱の色が、1dp の枠線になる */
+/** 枠線つきの、半透明の地。壁紙が透けて見える（ウィジェットは、後ろをぼかすことができない） */
 @Composable
 internal fun WidgetFrame(content: @Composable ColumnScope.() -> Unit) {
-    Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .background(ColorProvider(Frame))
-            .cornerRadius(14.dp)
-            .padding(1.dp),
-    ) {
-        Column(
-            modifier = GlanceModifier
-                .fillMaxSize()
-                .background(ColorProvider(Panel))
-                .cornerRadius(13.dp),
-            content = content,
-        )
+    Column(
+        modifier = GlanceModifier.fillMaxSize().background(ImageProvider(R.drawable.widget_background)).cornerRadius(14.dp),
+        content = content,
+    )
+}
+
+/** 同期の時刻をタップしたときに、すぐに同期する */
+class RefreshAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        WidgetSyncWorker.enqueueOnce(context)
     }
 }
 
@@ -94,7 +95,7 @@ internal fun Rule() {
 }
 
 /**
- * 見出しの帯。左にアイコンと中身、右に最後に同期した時刻。タップでアプリを開く。
+ * 見出しの帯。左にアイコンと中身、右に最後に同期した時刻。タップでアプリを開く。時刻をタップすると、すぐに同期する。
  * Glance の入れ物は子を 10 個までしか持てないので、中身は少ない数にまとめて渡す
  */
 @Composable
@@ -116,7 +117,12 @@ internal fun HeaderBar(lastSyncMs: Long, content: @Composable RowScope.() -> Uni
         Spacer(GlanceModifier.width(8.dp))
         content()
         Box(contentAlignment = Alignment.CenterEnd, modifier = GlanceModifier.defaultWeight()) {
-            Text(text = formatSyncTime(lastSyncMs), maxLines = 1, style = mono(Muted, 10))
+            Text(
+                text = formatSyncTime(lastSyncMs),
+                maxLines = 1,
+                style = mono(Muted, 10),
+                modifier = GlanceModifier.clickable(actionRunCallback<RefreshAction>()),
+            )
         }
     }
 }

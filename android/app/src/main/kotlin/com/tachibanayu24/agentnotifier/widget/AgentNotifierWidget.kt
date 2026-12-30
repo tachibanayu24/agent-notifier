@@ -122,7 +122,7 @@ private fun Body(rows: List<WidgetRow>) {
     }
 }
 
-/** 1 行。左端の帯と札の色が状態を表す。確認待ちの行だけ、地の色も変えて目に入るようにする */
+/** 1 行。先頭のラベルの色が状態を表す。確認待ちの行だけ、地の色も変えて目に入るようにする */
 @Composable
 private fun SessionRow(row: WidgetRow) {
     val context = LocalContext.current
@@ -131,46 +131,38 @@ private fun SessionRow(row: WidgetRow) {
         ?: openAppIntent(context)
     val color = colorOf(row.state)
     val waiting = row.state == SessionState.Waiting
-    Column(modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity(intent))) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = GlanceModifier
-                .fillMaxWidth()
-                .background(ColorProvider(if (waiting) WaitingTint else Panel)),
-        ) {
-            Box(modifier = GlanceModifier.width(3.dp).height(38.dp).background(ColorProvider(color)), content = {})
-            Spacer(GlanceModifier.width(9.dp))
-            Text(text = stateLabel(row.state), maxLines = 1, style = mono(color, 10, bold = true))
-            Spacer(GlanceModifier.width(8.dp))
-            // Glance の入れ物は子を 10 個までしか持てないので、印と余白を 1 つにまとめる
-            agentMark(row.agent)?.let { AgentIcon(it) }
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    row.machine?.let { MachineLabel(machineLabel(it), machineColorOf(row), machineInkOf(row)) }
-                    Text(
-                        text = row.title,
-                        maxLines = 1,
-                        style = mono(if (row.state == SessionState.Idle) Muted else Ink, 12, bold = true),
-                    )
-                }
-                row.name?.let { Text(text = it, maxLines = 1, style = mono(Muted, 10)) }
-            }
-            Spacer(GlanceModifier.width(8.dp))
-            Text(text = row.elapsed, maxLines = 1, style = mono(if (waiting) color else Muted, 11))
-            Spacer(GlanceModifier.width(12.dp))
+    val tint = if (waiting) GlanceModifier.background(ColorProvider(WaitingTint)) else GlanceModifier
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = GlanceModifier.fillMaxWidth().height(34.dp).then(tint).clickable(actionStartActivity(intent)),
+    ) {
+        Spacer(GlanceModifier.width(10.dp))
+        Label(stateLabel(row.state), color, Panel)
+        row.machine?.let { Label(machineLabel(it), machineColorOf(row), machineInkOf(row)) }
+        // Glance の入れ物は子を 10 個までしか持てないので、印と余白を 1 つにまとめる
+        agentMark(row.agent)?.let { AgentIcon(it) }
+        Column(modifier = GlanceModifier.defaultWeight()) {
+            Text(
+                text = row.title,
+                maxLines = 1,
+                style = mono(if (row.state == SessionState.Idle) Muted else Ink, 12, bold = true),
+            )
+            row.name?.let { Text(text = it, maxLines = 1, style = mono(Muted, 10)) }
         }
-        Rule()
+        Spacer(GlanceModifier.width(8.dp))
+        Text(text = row.elapsed, maxLines = 1, style = mono(if (waiting) color else Muted, 11))
+        Spacer(GlanceModifier.width(12.dp))
     }
 }
 
-/** マシンの名前のラベル。地の色がマシンを表す。右に、題とのあいだの余白を含む */
+/** 端末の反転表示のような、角のないラベル。右に、次の要素とのあいだの余白を含む */
 @Composable
-private fun MachineLabel(name: String, color: Color, ink: Color) {
+private fun Label(text: String, color: Color, ink: Color) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(modifier = GlanceModifier.background(ColorProvider(color)).cornerRadius(3.dp).padding(horizontal = 4.dp)) {
-            Text(text = name, maxLines = 1, style = mono(ink, 9, bold = true))
+        Box(modifier = GlanceModifier.background(ColorProvider(color)).padding(horizontal = 4.dp)) {
+            Text(text = text, maxLines = 1, style = mono(ink, 9, bold = true))
         }
-        Spacer(GlanceModifier.width(6.dp))
+        Spacer(GlanceModifier.width(5.dp))
     }
 }
 

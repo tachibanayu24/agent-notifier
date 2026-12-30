@@ -8,6 +8,39 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+class UsageAgentTest {
+    @Test
+    fun knownAccountsGetTheirAgentAndNoLabel() {
+        assertEquals(listOf("claude", "codex", "agy"), listOf("claude", "codex", "antigravity").map(::usageAgent))
+        assertEquals(listOf(null, null, null), listOf("claude", "codex", "antigravity").map(::usageLabel))
+    }
+
+    @Test
+    fun aSuffixedAccountShowsOnlyTheSuffix() {
+        assertEquals("claude", usageAgent("claude-work"))
+        assertEquals("work", usageLabel("claude-work"))
+    }
+
+    @Test
+    fun aSavedRowIsReadFromItsTitle() {
+        val row = UsageAccountRow(title = "CLAUDE-WORK", plan = "Max", windows = emptyList())
+        assertEquals("claude" to "work", row.agent to row.label)
+    }
+
+    @Test
+    fun columnsFollowTheWidthAndTheNumberOfAccounts() {
+        assertEquals(listOf(1, 2, 3, 3), listOf(100f, 180f, 260f, 400f).map { usageColumns(it, 3) })
+        assertEquals(1, usageColumns(400f, 1))
+        assertEquals(1, usageColumns(400f, 0))
+    }
+
+    @Test
+    fun anUnknownAccountShowsItsName() {
+        assertEquals(null, usageAgent("claudette"))
+        assertEquals("CLAUDETTE", usageLabel("claudette"))
+    }
+}
+
 class UsageRowsTest {
     private val now = 1_800_000_000_000L
     private val hour = 3_600_000L
@@ -31,23 +64,6 @@ class UsageRowsTest {
     @Test
     fun wholeAccountWindowHasNoScopeInLabel() {
         assertEquals("5h", rows(UsageWindow("5h", null, 3.0)).single().windows.single().label)
-    }
-
-    @Test
-    fun gaugeFillsInProportionAndShowsAtLeastOneCellWhenUsed() {
-        assertEquals(0, gaugeFilled(0, 16))
-        assertEquals(1, gaugeFilled(1, 16))
-        assertEquals(8, gaugeFilled(50, 16))
-        assertEquals(16, gaugeFilled(100, 16))
-        assertEquals(16, gaugeFilled(140, 16))
-    }
-
-    @Test
-    fun gaugeGetsMoreCellsOnAWiderWidget() {
-        assertEquals(13, gaugeCells(180f))
-        // カバー画面に 2 列分で置いたときの幅。升が 22 個を超えると、ゲージの端が切れる
-        assertEquals(21, gaugeCells(257f))
-        assertEquals(8, gaugeCells(60f))
     }
 
     @Test

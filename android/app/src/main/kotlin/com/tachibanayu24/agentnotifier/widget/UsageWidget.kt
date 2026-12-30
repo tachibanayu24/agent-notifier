@@ -2,21 +2,23 @@ package com.tachibanayu24.agentnotifier.widget
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
 import androidx.glance.LocalSize
+import androidx.glance.ImageProvider
+import androidx.glance.ColorFilter
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
-import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
@@ -24,9 +26,12 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.text.Text
+import androidx.glance.unit.ColorProvider
 import com.tachibanayu24.agentnotifier.data.SessionsJson
+import com.tachibanayu24.agentnotifier.data.agentMark
 
 /**
  * 契約ごとの利用枠を出すウィジェット。[WidgetSyncWorker] が保存した [UsageState] を描くだけで、
@@ -34,7 +39,7 @@ import com.tachibanayu24.agentnotifier.data.SessionsJson
  */
 class UsageWidget : GlanceAppWidget() {
 
-    // 幅に合わせてゲージの升の数を変えるので、実際の大きさを受け取る
+    // 幅に合わせて列の数を変えるので、実際の大きさを受け取る
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -42,7 +47,7 @@ class UsageWidget : GlanceAppWidget() {
             val state = currentState<Preferences>()[USAGE_JSON_KEY]
                 ?.let { runCatching { SessionsJson.codec.decodeFromString(UsageState.serializer(), it) }.getOrNull() }
                 ?: UsageState()
-            UsageUi(state, LocalSize.current)
+            UsageUi(state, LocalSize.current.width.value)
         }
     }
 }
@@ -50,8 +55,8 @@ class UsageWidget : GlanceAppWidget() {
 internal val USAGE_JSON_KEY = stringPreferencesKey("usage_state_json")
 
 @Composable
-private fun UsageUi(state: UsageState, size: DpSize) {
-    val cells = gaugeCells(size.width.value)
+private fun UsageUi(state: UsageState, widthDp: Float) {
+    val columns = usageColumns(widthDp, state.accounts.size)
     WidgetFrame {
         HeaderBar(state.lastSyncMs) {
             Text(text = "USAGE", maxLines = 1, style = mono(Muted, 10, bold = true))
@@ -60,68 +65,64 @@ private fun UsageUi(state: UsageState, size: DpSize) {
         if (state.accounts.isEmpty()) {
             EmptyBody("\$ no usage")
         } else {
+            // 契約を横に並べる。幅があれば、スクロールせずに、すべての契約の数字が見える
             LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-                items(state.accounts, itemId = { it.title.hashCode().toLong() }) { AccountBlock(it, cells) }
+                items(state.accounts.chunked(columns)) { accounts ->
+                    Row(modifier = GlanceModifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
+                        accounts.forEach { AccountCell(it, GlanceModifier.defaultWeight()) }
+                        // 端数の段でも、列の幅をそろえる
+                        repeat(columns - accounts.size) { Spacer(GlanceModifier.defaultWeight()) }
+                    }
+                }
             }
         }
     }
 }
 
-/** 契約 1 つ分。名前とプランの下に、枠を並べる */
+/** 契約 1 つ分の列。ロゴとプランの下に、枠を並べる */
 @Composable
-private fun AccountBlock(account: UsageAccountRow, cells: Int) {
-    Column(modifier = GlanceModifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = GlanceModifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 2.dp),
-        ) {
-            Text(text = account.title, maxLines = 1, style = mono(Ink, 11, bold = true))
-            account.plan?.let {
-                Spacer(GlanceModifier.width(6.dp))
-                Text(text = it, maxLines = 1, style = mono(Purple, 10))
+private fun AccountCell(account: UsageAccountRow, modifier: GlanceModifier) {
+    Column(modifier = modifier.padding(horizontal = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            agentMark(account.agent)?.let {
+                Image(
+                    provider = ImageProvider(it.icon),
+                    contentDescription = it.label,
+                    colorFilter = it.iconTint?.let { tint -> ColorFilter.tint(ColorProvider(tint)) },
+                    modifier = GlanceModifier.size(14.dp),
+                )
+                Spacer(GlanceModifier.width(5.dp))
             }
-            account.caution?.let {
-                Spacer(GlanceModifier.width(6.dp))
-                Text(text = "⚠ $it", maxLines = 1, style = mono(WaitingColor, 9))
-            }
+            Text(text = listOfNotNull(account.label, account.plan).joinToString(" "), maxLines = 1, style = mono(Purple, 10))
         }
+        account.caution?.let { Text(text = "⚠ $it", maxLines = 1, style = mono(WaitingColor, 9)) }
         // Glance の入れ物は子を 10 個までしか持てないので、枠は別の Column にまとめる
-        Column(modifier = GlanceModifier.fillMaxWidth()) {
-            account.windows.take(8).forEach { WindowBlock(it, cells) }
-        }
-        Spacer(GlanceModifier.height(6.dp))
-        Rule()
+        Column { account.windows.take(8).forEach { WindowBlock(it) } }
     }
 }
 
-/** 枠 1 つ分。1 行目に名前、残り時間、見込み。2 行目にゲージと割合 */
+/** 枠 1 つ分。名前と残り時間、割合と見込み、ゲージの順 */
 @Composable
-private fun WindowBlock(window: UsageWindowRow, cells: Int) {
+private fun WindowBlock(window: UsageWindowRow) {
     val color = when (window.level) {
         UsageLevel.Normal -> Blue
         UsageLevel.High -> WaitingColor
         UsageLevel.Critical -> Red
     }
-    val filled = gaugeFilled(window.percent, cells)
-    Column(modifier = GlanceModifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = GlanceModifier.fillMaxWidth()) {
-            Text(text = window.label, maxLines = 1, style = mono(Muted, 10, bold = true))
-            window.remaining?.let {
-                Spacer(GlanceModifier.width(6.dp))
-                Text(text = it, maxLines = 1, style = mono(IdleColor, 9))
-            }
-            Box(contentAlignment = Alignment.CenterEnd, modifier = GlanceModifier.defaultWeight()) {
-                window.forecast?.let { Text(text = "→ $it%", maxLines = 1, style = mono(Red, 9)) }
+    Column(modifier = GlanceModifier.fillMaxWidth().padding(top = 5.dp)) {
+        Text(text = listOfNotNull(window.label, window.remaining).joinToString(" "), maxLines = 1, style = mono(Muted, 9))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = "${window.percent}%", maxLines = 1, style = mono(color, 14, bold = true))
+            window.forecast?.let {
+                Spacer(GlanceModifier.width(4.dp))
+                Text(text = "→$it%", maxLines = 1, style = mono(Red, 9))
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = GlanceModifier.fillMaxWidth()) {
-            // 割合の幅を先に確保する。升の数の見積もりが外れても、切れるのはゲージの端で、割合は残る
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = GlanceModifier.defaultWeight()) {
-                Text(text = "▮".repeat(filled), maxLines = 1, style = mono(color, 9))
-                Text(text = "▯".repeat(cells - filled), maxLines = 1, style = mono(Frame, 9))
-            }
-            Spacer(GlanceModifier.width(6.dp))
-            Text(text = "${window.percent}%", maxLines = 1, style = mono(color, 11, bold = true))
-        }
+        LinearProgressIndicator(
+            progress = window.percent.coerceIn(0, 100) / 100f,
+            color = ColorProvider(color),
+            backgroundColor = ColorProvider(Rule),
+            modifier = GlanceModifier.fillMaxWidth().height(2.dp),
+        )
     }
 }

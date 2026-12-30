@@ -68,7 +68,7 @@ widget/
   UsageWidgetReceiver            likewise
   WidgetSyncWorker               fetches /v1/sessions and /v1/usage for the widgets that are placed, and saves the state; also fetches the list while a wait notification is shown
   WidgetRows                     the text of a session row and its elapsed time (no Android dependency)
-  UsageRows                      the text, gauge and projection of a usage row (no Android dependency)
+  UsageRows                      the text, columns and projection of a usage row (no Android dependency)
 data/
   Agent                          the known agents: display name and logo
   Config                         the URL, shared secret and device ID in DataStore
