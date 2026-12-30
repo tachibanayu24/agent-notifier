@@ -22,6 +22,19 @@ class UsageAgentTest {
     }
 
     @Test
+    fun aSavedRowIsReadFromItsTitle() {
+        val row = UsageAccountRow(title = "CLAUDE-WORK", plan = "Max", windows = emptyList())
+        assertEquals("claude" to "work", row.agent to row.label)
+    }
+
+    @Test
+    fun columnsFollowTheWidthAndTheNumberOfAccounts() {
+        assertEquals(listOf(1, 2, 3, 3), listOf(100f, 180f, 260f, 400f).map { usageColumns(it, 3) })
+        assertEquals(1, usageColumns(400f, 1))
+        assertEquals(1, usageColumns(400f, 0))
+    }
+
+    @Test
     fun anUnknownAccountShowsItsName() {
         assertEquals(null, usageAgent("claudette"))
         assertEquals("CLAUDETTE", usageLabel("claudette"))

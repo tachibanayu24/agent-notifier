@@ -8,10 +8,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
+import androidx.glance.LocalSize
 import androidx.glance.ImageProvider
 import androidx.glance.ColorFilter
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.LinearProgressIndicator
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
@@ -37,12 +39,15 @@ import com.tachibanayu24.agentnotifier.data.agentMark
  */
 class UsageWidget : GlanceAppWidget() {
 
+    // 幅に合わせて列の数を変えるので、実際の大きさを受け取る
+    override val sizeMode = SizeMode.Exact
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
             val state = currentState<Preferences>()[USAGE_JSON_KEY]
                 ?.let { runCatching { SessionsJson.codec.decodeFromString(UsageState.serializer(), it) }.getOrNull() }
                 ?: UsageState()
-            UsageUi(state)
+            UsageUi(state, LocalSize.current.width.value)
         }
     }
 }
@@ -50,7 +55,8 @@ class UsageWidget : GlanceAppWidget() {
 internal val USAGE_JSON_KEY = stringPreferencesKey("usage_state_json")
 
 @Composable
-private fun UsageUi(state: UsageState) {
+private fun UsageUi(state: UsageState, widthDp: Float) {
+    val columns = usageColumns(widthDp, state.accounts.size)
     WidgetFrame {
         HeaderBar(state.lastSyncMs) {
             Text(text = "USAGE", maxLines = 1, style = mono(Muted, 10, bold = true))
@@ -59,13 +65,13 @@ private fun UsageUi(state: UsageState) {
         if (state.accounts.isEmpty()) {
             EmptyBody("\$ no usage")
         } else {
-            // 契約を横に並べる。スクロールせずに、すべての契約の数字が見える
+            // 契約を横に並べる。幅があれば、スクロールせずに、すべての契約の数字が見える
             LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-                items(state.accounts.chunked(USAGE_COLUMNS)) { accounts ->
+                items(state.accounts.chunked(columns)) { accounts ->
                     Row(modifier = GlanceModifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
                         accounts.forEach { AccountCell(it, GlanceModifier.defaultWeight()) }
                         // 端数の段でも、列の幅をそろえる
-                        repeat(USAGE_COLUMNS - accounts.size) { Spacer(GlanceModifier.defaultWeight()) }
+                        repeat(columns - accounts.size) { Spacer(GlanceModifier.defaultWeight()) }
                     }
                 }
             }

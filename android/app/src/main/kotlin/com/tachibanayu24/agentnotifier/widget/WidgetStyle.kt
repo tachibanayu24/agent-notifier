@@ -118,7 +118,7 @@ internal fun HeaderBar(lastSyncMs: Long, content: @Composable RowScope.() -> Uni
         content()
         Box(contentAlignment = Alignment.CenterEnd, modifier = GlanceModifier.defaultWeight()) {
             Text(
-                text = "sync ${formatSyncTime(lastSyncMs)}",
+                text = formatSyncTime(lastSyncMs),
                 maxLines = 1,
                 style = mono(Muted, 10),
                 modifier = GlanceModifier.clickable(actionRunCallback<RefreshAction>()),

@@ -20,11 +20,14 @@ data class UsageAccountRow(
     val windows: List<UsageWindowRow>,
     /** 数字をそのまま信じてはいけないときの一言。集めたマシンが言ってきた事情か、数字の古さ */
     val caution: String? = null,
+) {
+    // 保存する内容を増やさずに、名前から決める。前のバージョンが保存した内容でも、同じように出せる
     /** 契約のエージェント（`claude`、`codex`、`agy`）。ロゴを決める。分からなければ null */
-    val agent: String? = null,
+    val agent: String? get() = usageAgent(title.lowercase())
+
     /** ロゴに添える名前。ロゴだけで契約が分かるときは null */
-    val label: String? = null,
-)
+    val label: String? get() = usageLabel(title.lowercase())
+}
 
 /** 契約の名前の始まりと、エージェントの対応。`claude-work` のように、名前の後ろに区別が付くことがある */
 private val USAGE_AGENTS = listOf("claude" to "claude", "codex" to "codex", "antigravity" to "agy")
@@ -41,6 +44,13 @@ fun usageLabel(name: String): String? {
 
 /** 横に並べる契約の数。これを超えたら、次の段に並べる */
 const val USAGE_COLUMNS = 3
+
+/** 1 列に要る幅。`7d Fable 2d10h` と `95% →120%` が 1 行に収まる幅 */
+private const val USAGE_COLUMN_DP = 84f
+
+/** ウィジェットの幅に並べられる、契約の列の数。契約の数より多くはしない */
+fun usageColumns(widthDp: Float, accounts: Int): Int =
+    (widthDp / USAGE_COLUMN_DP).toInt().coerceIn(1, USAGE_COLUMNS).coerceAtMost(accounts.coerceAtLeast(1))
 
 /** 数字がこれより古ければ、古さを出す。集めるマシンが止まっていても、最新の数字に見えないようにする */
 const val USAGE_STALE_AFTER_MS = 30 * 60_000L
@@ -116,8 +126,6 @@ fun forecast(window: UsageWindow, now: Long): Int? {
 fun buildUsageRows(res: UsageResponse): List<UsageAccountRow> = res.accounts.map { account ->
     UsageAccountRow(
         title = account.name.uppercase(),
-        agent = usageAgent(account.name),
-        label = usageLabel(account.name),
         plan = account.plan?.takeIf { it.isNotBlank() },
         caution = usageCaution(account.notice, account.updatedAt, res.now),
         windows = account.windows.map { w ->
