@@ -46,6 +46,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.tachibanayu24.agentnotifier.R
+import com.tachibanayu24.agentnotifier.data.SessionState
 
 // ウィジェットに共通の見た目。端末の画面のようにする。
 // 配色は Tokyo Night（Glance からは Material のテーマを参照できないので固定）
@@ -64,11 +65,21 @@ internal val WorkingColor = Color(0xFF9ECE6A)
 internal val WaitingColor = Color(0xFFE0AF68)
 internal val IdleColor = Color(0xFF565F89)
 
-/** マシンのラベルの地の色。マシンが色を送っていなければ、目立たない色にする */
-internal fun machineColorOf(row: WidgetRow): Color = row.machineColor?.let { Color(it) } ?: Muted
+/** マシンを表す色。マシンが色を送っていなければ、目立たない色にする */
+private fun machineHue(row: WidgetRow): Color = row.machineColor?.let { Color(it) } ?: Muted
 
-/** マシンのラベルの文字の色。地が明るければ暗い色、暗ければ明るい色 */
-internal fun machineInkOf(row: WidgetRow): Color = if (row.machineColor?.let(::isLight) != false) Panel else Ink
+/** 待機中の行か。マシンのラベルを、状態のラベルと同じように、無効のような見た目に抑える */
+private fun dimmed(row: WidgetRow) = row.state == SessionState.Idle
+
+/** マシンのラベルの地の色。待機中は、色を薄く残す */
+internal fun machineColorOf(row: WidgetRow): Color = machineHue(row).let { if (dimmed(row)) it.copy(alpha = 0.22f) else it }
+
+/** マシンのラベルの文字の色。待機中は、マシンの色そのもの。それ以外は、地が明るければ暗い色、暗ければ明るい色 */
+internal fun machineInkOf(row: WidgetRow): Color = when {
+    dimmed(row) -> machineHue(row)
+    row.machineColor?.let(::isLight) != false -> Panel
+    else -> Ink
+}
 
 internal fun mono(color: Color, size: Int, bold: Boolean = false) = TextStyle(
     color = ColorProvider(color),
