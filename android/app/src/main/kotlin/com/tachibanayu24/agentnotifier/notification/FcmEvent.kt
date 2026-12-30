@@ -50,7 +50,7 @@ sealed interface FcmEvent {
                     val kind = NotifyKind.entries.firstOrNull { it.wire == data["kind"] } ?: return null
                     Notify(
                         kind = kind,
-                        title = data["title"].orEmpty().ifBlank { "agent-notifier" },
+                        title = data["title"].orEmpty().ifBlank { "Agent Notifier" },
                         body = data["body"].orEmpty(),
                         url = httpsUrl(data["url"]),
                         sessionId = sessionId,

@@ -110,7 +110,7 @@ internal fun HeaderBar(lastSyncMs: Long, content: @Composable RowScope.() -> Uni
     ) {
         Image(
             provider = ImageProvider(R.drawable.ic_agent),
-            contentDescription = "agent-notifier",
+            contentDescription = "Agent Notifier",
             colorFilter = ColorFilter.tint(ColorProvider(Orange)),
             modifier = GlanceModifier.size(18.dp),
         )

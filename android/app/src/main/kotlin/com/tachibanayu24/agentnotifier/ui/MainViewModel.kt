@@ -148,7 +148,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val event = FcmEvent.Notify(
             kind = kind,
             title = "テスト通知（${kind.channelName}）",
-            body = "agent-notifier の通知です",
+            body = "Agent Notifier の通知です",
             url = null,
             sessionId = "test",
         )

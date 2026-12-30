@@ -114,7 +114,7 @@ private fun TopBar(lastSyncMs: Long, onRefresh: () -> Unit, onOpenSettings: () -
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Icon(painterResource(R.drawable.ic_agent), contentDescription = null, tint = Orange, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(10.dp))
-        Text(text = "agent-notifier", style = mono(Ink, 16, bold = true), modifier = Modifier.weight(1f))
+        Text(text = "Agent Notifier", style = mono(Ink, 16, bold = true), modifier = Modifier.weight(1f))
         // 時刻をタップすると、すぐに取り直す
         Text(
             text = "sync ${formatSyncTime(lastSyncMs)}",
