@@ -21,6 +21,8 @@ data class SessionsResponse(
 data class Session(
     @SerialName("session_id") val sessionId: String,
     val machine: String,
+    /** そのマシンを表す色（`#rrggbb`）。フックの設定に無ければ null */
+    @SerialName("machine_color") val machineColor: String? = null,
     /** セッションを動かしているエージェント（`claude`、`codex` など）。古いフックが送ったものは null */
     val agent: String? = null,
     val workspace: String? = null,

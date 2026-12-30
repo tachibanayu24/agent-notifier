@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { announces, claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
-import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clearWaitingExcept, clip, loadConfig, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
+import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clearWaitingExcept, clip, loadConfig, machineColor, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -280,7 +280,7 @@ test('手番の終わりには、かかった秒数、最後の発言、開く�
     id: 'e1',
     at: NOW,
     env,
-    config: { AGENT_NOTIFIER_MACHINE: 'MacBook' },
+    config: { AGENT_NOTIFIER_MACHINE: 'MacBook', AGENT_NOTIFIER_MACHINE_COLOR: '#f5a9c8' },
     seconds: turnSeconds(input, NOW),
     message: messageFor(input, 'stop'),
     name: '通知の実装',
@@ -288,9 +288,14 @@ test('手番の終わりには、かかった秒数、最後の発言、開く�
     alive: { claude: ['s1'] },
   })
   assert.deepEqual(got, {
-    id: 'e1', machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'stop', at: NOW, cwd: '/x/factory', workspace: 'Factory kitting',
+    id: 'e1', machine: 'MacBook', machine_color: '#f5a9c8', agent: 'claude', session_id: 's1', event: 'stop', at: NOW, cwd: '/x/factory', workspace: 'Factory kitting',
     name: '通知の実装', url: 'https://claude.ai/code/session_01X', message: '終わりました', turn_seconds: 600, alive: { claude: ['s1'] },
   })
+})
+
+test('マシンを表す色は、#rrggbb のときだけ送る', () => {
+  assert.equal(machineColor({ AGENT_NOTIFIER_MACHINE_COLOR: '#7dcfff' }), '#7dcfff')
+  for (const bad of [undefined, '', 'pink', '#fff', '7dcfff']) assert.equal(machineColor({ AGENT_NOTIFIER_MACHINE_COLOR: bad }), null, String(bad))
 })
 
 test('Remote Control につながっていなければ、開く先を付けない', () => {
@@ -300,6 +305,7 @@ test('Remote Control につながっていなければ、開く先を付けな�
   })
   assert.equal(got.url, null)
   assert.equal(got.name, null)
+  assert.equal(got.machine_color, null)
   assert.equal(got.message, '許可が要ります')
   assert.equal(got.turn_seconds, null)
 })

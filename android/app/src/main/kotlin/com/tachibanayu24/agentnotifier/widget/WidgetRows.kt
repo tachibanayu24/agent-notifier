@@ -20,16 +20,20 @@ data class WidgetRow(
     val title: String,
     /** セッション名。無ければ出さない */
     val name: String?,
-    /** マシンが 2 種類以上あるときだけ入る */
+    /** マシンが 2 種類以上あるときだけ入る。題の前に、ラベルとして出す */
     val machine: String?,
     val elapsed: String,
     val url: String?,
     /** エージェントの名前。印は `agentMark` で決める */
     val agent: String? = null,
-) {
-    /** 2 行目の文言。マシン名とセッション名をつなぐ。どちらも無ければ null */
-    val subtitle: String?
-        get() = listOfNotNull(machine, name).joinToString(" · ").ifEmpty { null }
+    /** マシンのラベルの色（ARGB）。マシンが色を送っていなければ null */
+    val machineColor: Long? = null,
+)
+
+/** `#rrggbb` を、不透明な ARGB の値に直す。形が違えば null */
+fun parseRgb(hex: String?): Long? {
+    if (hex == null || !Regex("#[0-9a-fA-F]{6}").matches(hex)) return null
+    return 0xFF000000L or hex.drop(1).toLong(16)
 }
 
 /** 経過時間を `now`、`3m`、`2h`、`1d` のように粗く出す */
@@ -56,6 +60,7 @@ fun buildWidgetRows(res: SessionsResponse): List<WidgetRow> {
             title = s.workspace?.takeIf { it.isNotBlank() } ?: lastDirName(s.cwd),
             name = s.name?.takeIf { it.isNotBlank() },
             machine = s.machine.takeIf { showMachine },
+            machineColor = parseRgb(s.machineColor).takeIf { showMachine },
             elapsed = formatElapsed(res.now - s.since),
             url = httpsUrl(s.url),
         )

@@ -97,6 +97,7 @@ test('省かれた項目は null にそろえる', () => {
   assert.deepEqual(parseEvent({ machine: 'm', session_id: 's', event: 'prompt', cwd: '/x' }), {
     id: null,
     machine: 'm',
+    machine_color: null,
     agent: null,
     session_id: 's',
     event: 'prompt',
@@ -211,6 +212,14 @@ test('呼ぶ内容は、マシン、場所、理由がそろっているもの�
   assert.equal(parseCall({ machine: 'mini', cwd: '/x', message: '  \n ' }), null)
   assert.equal(parseCall({ cwd: '/x', message: '理由' }), null)
   assert.equal(parseCall(null), null)
+})
+
+test('マシンを表す色は、#rrggbb だけを受け取り、小文字にそろえる', () => {
+  const raw = { machine: 'm', session_id: 's1', event: 'stop', cwd: '/x' }
+  assert.equal(parseEvent({ ...raw, machine_color: '#F5A9C8' })?.machine_color, '#f5a9c8')
+  for (const bad of [undefined, null, '', 'pink', '#fff', '#f5a9c8ff', 'f5a9c8', '#f5a9c8;', 12]) {
+    assert.equal(parseEvent({ ...raw, machine_color: bad })?.machine_color, null, String(bad))
+  }
 })
 
 test('エージェントの名前は形だけを見て受け取り、通知に付ける', () => {

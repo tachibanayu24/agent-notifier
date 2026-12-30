@@ -52,6 +52,9 @@ internal val WorkingColor = Color(0xFF9ECE6A)
 internal val WaitingColor = Color(0xFFE0AF68)
 internal val IdleColor = Color(0xFF565F89)
 
+/** マシンのラベルの地の色。マシンが色を送っていなければ、目立たない色にする */
+internal fun machineColorOf(row: WidgetRow): Color = row.machineColor?.let { Color(it) } ?: Muted
+
 internal fun mono(color: Color, size: Int, bold: Boolean = false) = TextStyle(
     color = ColorProvider(color),
     fontFamily = FontFamily.Monospace,

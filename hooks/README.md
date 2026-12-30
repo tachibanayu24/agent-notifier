@@ -14,6 +14,8 @@ Two scripts for the agents (Claude Code, Codex, Antigravity). They need only Nod
     AGENT_NOTIFIER_SHARED_SECRET=<the same value as the backend>
     # Optional. The machine's name in notifications and the widget. Defaults to the host name
     AGENT_NOTIFIER_MACHINE=MacBook
+    # Optional. The color that stands for this machine (#rrggbb). The app and the widget paint the machine's label with it
+    AGENT_NOTIFIER_MACHINE_COLOR=#f5a9c8
     ```
 
 2. **Claude Code.** Add these 11 hooks to `hooks` in `~/.claude/settings.json`. Change the path to where you put the repository.
