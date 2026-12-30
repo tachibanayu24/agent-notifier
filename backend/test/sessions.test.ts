@@ -6,7 +6,7 @@ import type { Notification } from '../src/notification.ts'
 import { memoryDatabase } from './database.ts'
 
 /** セッションの行をまとめて読める、メモリ上の D1 */
-function database(): Database & { rows(): { session_id: string; state: string; agent: string | null; workspace: string | null }[] } {
+function database(): ReturnType<typeof memoryDatabase> & { rows(): { session_id: string; state: string; agent: string | null; workspace: string | null }[] } {
   const db = memoryDatabase()
   return { ...db, rows: () => db.query('SELECT session_id, state, agent, workspace FROM sessions ORDER BY session_id') as never }
 }

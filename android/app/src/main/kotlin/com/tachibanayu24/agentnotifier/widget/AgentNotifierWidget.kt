@@ -146,7 +146,7 @@ private fun SessionRow(row: WidgetRow) {
             agentMark(row.agent)?.let { AgentIcon(it) }
             Column(modifier = GlanceModifier.defaultWeight()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    row.machine?.let { MachineLabel(it, machineColorOf(row)) }
+                    row.machine?.let { MachineLabel(machineLabel(it), machineColorOf(row), machineInkOf(row)) }
                     Text(
                         text = row.title,
                         maxLines = 1,
@@ -165,10 +165,10 @@ private fun SessionRow(row: WidgetRow) {
 
 /** マシンの名前のラベル。地の色がマシンを表す。右に、題とのあいだの余白を含む */
 @Composable
-private fun MachineLabel(name: String, color: Color) {
+private fun MachineLabel(name: String, color: Color, ink: Color) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(modifier = GlanceModifier.background(ColorProvider(color)).cornerRadius(3.dp).padding(horizontal = 4.dp)) {
-            Text(text = name, maxLines = 1, style = mono(Panel, 9, bold = true))
+            Text(text = name, maxLines = 1, style = mono(ink, 9, bold = true))
         }
         Spacer(GlanceModifier.width(6.dp))
     }

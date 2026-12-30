@@ -177,6 +177,19 @@ class WidgetRowsTest {
     }
 
     @Test
+    fun longMachineNameIsCutInTheLabel() {
+        assertEquals("M4MBA", machineLabel("M4MBA"))
+        assertEquals("12345678", machineLabel("12345678"))
+        assertEquals("yutos-m…", machineLabel("yutos-macbook-air"))
+    }
+
+    @Test
+    fun labelInkFollowsTheBrightnessOfTheColor() {
+        assertEquals(listOf(true, true, true), listOf(0xFFF5A9C8L, 0xFF7DCFFFL, 0xFFFFFFFFL).map(::isLight))
+        assertEquals(listOf(false, false, false), listOf(0xFF1A1B26L, 0xFF000000L, 0xFF3B4261L).map(::isLight))
+    }
+
+    @Test
     fun onlyRrggbbIsReadAsAColor() {
         assertEquals(0xFF000000L, parseRgb("#000000"))
         for (bad in listOf(null, "", "pink", "#fff", "#f5a9c8ff", "f5a9c8", "#f5a9cg")) assertNull(bad, parseRgb(bad))

@@ -65,6 +65,8 @@ import com.tachibanayu24.agentnotifier.widget.WidgetRow
 import com.tachibanayu24.agentnotifier.widget.WorkingColor
 import com.tachibanayu24.agentnotifier.widget.formatSyncTime
 import com.tachibanayu24.agentnotifier.widget.machineColorOf
+import com.tachibanayu24.agentnotifier.widget.machineInkOf
+import com.tachibanayu24.agentnotifier.widget.machineLabel
 import com.tachibanayu24.agentnotifier.widget.stateLabel
 import com.tachibanayu24.agentnotifier.widget.summarize
 
@@ -209,7 +211,7 @@ private fun SessionRow(row: WidgetRow) {
         }
         Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.machine?.let { MachineLabel(it, machineColorOf(row)) }
+                row.machine?.let { MachineLabel(machineLabel(it), machineColorOf(row), machineInkOf(row)) }
                 Text(
                     text = row.title,
                     maxLines = 1,
@@ -228,11 +230,11 @@ private fun SessionRow(row: WidgetRow) {
 
 /** マシンの名前のラベル。地の色がマシンを表す */
 @Composable
-private fun MachineLabel(name: String, color: Color) {
+private fun MachineLabel(name: String, color: Color, ink: Color) {
     Text(
         text = name,
         maxLines = 1,
-        style = mono(Panel, 11, bold = true),
+        style = mono(ink, 11, bold = true),
         modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(color).padding(horizontal = 5.dp, vertical = 1.dp),
     )
 }

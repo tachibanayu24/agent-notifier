@@ -55,6 +55,9 @@ internal val IdleColor = Color(0xFF565F89)
 /** マシンのラベルの地の色。マシンが色を送っていなければ、目立たない色にする */
 internal fun machineColorOf(row: WidgetRow): Color = row.machineColor?.let { Color(it) } ?: Muted
 
+/** マシンのラベルの文字の色。地が明るければ暗い色、暗ければ明るい色 */
+internal fun machineInkOf(row: WidgetRow): Color = if (row.machineColor?.let(::isLight) != false) Panel else Ink
+
 internal fun mono(color: Color, size: Int, bold: Boolean = false) = TextStyle(
     color = ColorProvider(color),
     fontFamily = FontFamily.Monospace,

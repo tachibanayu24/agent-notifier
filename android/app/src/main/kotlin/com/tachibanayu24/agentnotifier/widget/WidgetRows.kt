@@ -30,6 +30,23 @@ data class WidgetRow(
     val machineColor: Long? = null,
 )
 
+/** ラベルに出すマシンの名前の長さの上限。長い名前が、題の幅を使い切らないようにする */
+const val MACHINE_LABEL_MAX = 8
+
+/** ラベルに出すマシンの名前。長ければ、末尾を省く */
+fun machineLabel(name: String): String =
+    if (name.codePointCount(0, name.length) <= MACHINE_LABEL_MAX) name
+    else name.substring(0, name.offsetByCodePoints(0, MACHINE_LABEL_MAX - 1)) + "…"
+
+/** 地の色（ARGB）が明るいか。ラベルの文字を、暗い色と明るい色のどちらにするかを決める（相対輝度で見る） */
+fun isLight(argb: Long): Boolean {
+    fun channel(shift: Int): Double {
+        val c = ((argb shr shift) and 0xFF) / 255.0
+        return if (c <= 0.04045) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0) > 0.18
+}
+
 /** `#rrggbb` を、不透明な ARGB の値に直す。形が違えば null */
 fun parseRgb(hex: String?): Long? {
     if (hex == null || !Regex("#[0-9a-fA-F]{6}").matches(hex)) return null
