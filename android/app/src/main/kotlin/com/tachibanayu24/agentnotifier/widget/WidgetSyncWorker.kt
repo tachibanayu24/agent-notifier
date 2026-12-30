@@ -26,42 +26,47 @@ import java.util.concurrent.TimeUnit
  */
 class WidgetSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
-    override suspend fun doWork(): Result {
-        val ctx = applicationContext
-        val manager = GlanceAppWidgetManager(ctx)
-        val sessionIds = manager.getGlanceIds(AgentNotifierWidget::class.java)
-        val usageIds = manager.getGlanceIds(UsageWidget::class.java)
-        if (sessionIds.isEmpty() && usageIds.isEmpty()) cancelPeriodic(ctx)
-        // 一覧は、ウィジェットに描くためのほかに、用済みになった確認待ちの通知を消すためにも取る
-        val needsSessions = sessionIds.isNotEmpty() || Notifier.shownTimes(ctx).keys.any { it.id == NotifyKind.Wait.notificationId }
-        if (!needsSessions && usageIds.isEmpty()) return Result.success()
-        // 未設定なら描くものが無い。再試行もしない
-        val client = BackendClientHolder.ensure(ctx) ?: return Result.success()
-        val now = System.currentTimeMillis()
-
-        // 置かれていないウィジェットの分は取りに行かない。片方が取れなくても、取れたほうは描く
-        var failed = false
-        if (needsSessions) fetchSessions(ctx, client).onFailure { failed = true }.onSuccess { sessions ->
-            if (sessionIds.isEmpty()) return@onSuccess
-            val json = SessionsJson.codec.encodeToString(
-                WidgetState.serializer(),
-                WidgetState(rows = buildWidgetRows(sessions), lastSyncMs = now),
-            )
-            sessionIds.forEach { id -> updateAppWidgetState(ctx, id) { it[STATE_JSON_KEY] = json } }
-            AgentNotifierWidget().updateAll(ctx)
-        }
-        if (usageIds.isNotEmpty()) client.getUsage().onFailure { failed = true }.onSuccess { usage ->
-            val json = SessionsJson.codec.encodeToString(
-                UsageState.serializer(),
-                UsageState(accounts = buildUsageRows(usage), lastSyncMs = now),
-            )
-            usageIds.forEach { id -> updateAppWidgetState(ctx, id) { it[USAGE_JSON_KEY] = json } }
-            UsageWidget().updateAll(ctx)
-        }
-        return if (failed) Result.retry() else Result.success()
-    }
+    override suspend fun doWork(): Result = if (syncWidgets(applicationContext)) Result.success() else Result.retry()
 
     companion object {
+        /**
+         * ウィジェットの内容を取り直す。取れなかったものがあれば false。
+         * Worker のほかに、ウィジェットのタップからも呼ぶ（WorkManager を通すと、通信できないときに始まらず、同期中の表示を消せない）
+         */
+        suspend fun syncWidgets(ctx: Context): Boolean {
+            val manager = GlanceAppWidgetManager(ctx)
+            val sessionIds = manager.getGlanceIds(AgentNotifierWidget::class.java)
+            val usageIds = manager.getGlanceIds(UsageWidget::class.java)
+            if (sessionIds.isEmpty() && usageIds.isEmpty()) cancelPeriodic(ctx)
+            // 一覧は、ウィジェットに描くためのほかに、用済みになった確認待ちの通知を消すためにも取る
+            val needsSessions = sessionIds.isNotEmpty() || Notifier.shownTimes(ctx).keys.any { it.id == NotifyKind.Wait.notificationId }
+            if (!needsSessions && usageIds.isEmpty()) return true
+            // 未設定なら描くものが無い。再試行もしない
+            val client = BackendClientHolder.ensure(ctx) ?: return true
+            val now = System.currentTimeMillis()
+
+            // 置かれていないウィジェットの分は取りに行かない。片方が取れなくても、取れたほうは描く
+            var failed = false
+            if (needsSessions) fetchSessions(ctx, client).onFailure { failed = true }.onSuccess { sessions ->
+                if (sessionIds.isEmpty()) return@onSuccess
+                val json = SessionsJson.codec.encodeToString(
+                    WidgetState.serializer(),
+                    WidgetState(rows = buildWidgetRows(sessions), lastSyncMs = now),
+                )
+                sessionIds.forEach { id -> updateAppWidgetState(ctx, id) { it[STATE_JSON_KEY] = json } }
+                AgentNotifierWidget().updateAll(ctx)
+            }
+            if (usageIds.isNotEmpty()) client.getUsage().onFailure { failed = true }.onSuccess { usage ->
+                val json = SessionsJson.codec.encodeToString(
+                    UsageState.serializer(),
+                    UsageState(accounts = buildUsageRows(usage), lastSyncMs = now),
+                )
+                usageIds.forEach { id -> updateAppWidgetState(ctx, id) { it[USAGE_JSON_KEY] = json } }
+                UsageWidget().updateAll(ctx)
+            }
+            return !failed
+        }
+
         private const val ONCE_NAME = "agent_notifier_widget_sync_once"
         private const val PERIODIC_NAME = "agent_notifier_widget_sync_periodic"
         private const val PERIODIC_MINUTES = 15L

@@ -45,6 +45,13 @@ fun usageLabel(name: String): String? {
 /** 横に並べる契約の数。これを超えたら、次の段に並べる */
 const val USAGE_COLUMNS = 3
 
+/** ゲージの升の数。端末の画面のメーターのように、升を並べて描く */
+const val GAUGE_CELLS = 10
+
+/** ゲージの升のうち、塗る数。少しでも使っていれば 1 升は塗る */
+fun gaugeFilled(percent: Int, cells: Int = GAUGE_CELLS): Int =
+    (percent * cells / 100.0).roundToInt().coerceIn(if (percent > 0) 1 else 0, cells)
+
 /** 1 列に要る幅。`7d Fable 2d10h` と `95% →120%` が 1 行に収まる幅 */
 private const val USAGE_COLUMN_DP = 84f
 

@@ -17,7 +17,11 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
-import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.appwidget.updateAll
+import androidx.glance.currentState
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -38,6 +42,9 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.tachibanayu24.agentnotifier.MainActivity
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.tachibanayu24.agentnotifier.R
 
 // ウィジェットに共通の見た目。端末の画面のようにする。
@@ -76,16 +83,34 @@ internal fun openAppIntent(context: Context) = Intent(context, MainActivity::cla
 /** 枠線つきの、半透明の地。壁紙が透けて見える（ウィジェットは、後ろをぼかすことができない） */
 @Composable
 internal fun WidgetFrame(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        modifier = GlanceModifier.fillMaxSize().background(ImageProvider(R.drawable.widget_background)).cornerRadius(14.dp),
-        content = content,
-    )
+    Column(modifier = GlanceModifier.fillMaxSize().background(ImageProvider(R.drawable.widget_background)), content = content)
 }
 
-/** 同期の時刻をタップしたときに、すぐに同期する */
+/** タップで始めた同期の最中か。見出しの時刻の代わりに、同期中であることを出す */
+internal val SYNCING_KEY = booleanPreferencesKey("syncing")
+
+/** タップで始めた同期を待つ長さ。ウィジェットのタップの処理は、長くは続けられない */
+private const val REFRESH_TIMEOUT_MS = 8_000L
+
+/**
+ * 見出しの右端をタップしたときに、すぐに同期する。タップが届いたと分かるように、先に同期中の表示にする。
+ * 同期はここで行い、終わったら（失敗や時間切れでも）必ず表示を消す。時間切れのときは、続きを WorkManager に任せる
+ */
 class RefreshAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        WidgetSyncWorker.enqueueOnce(context)
+        setSyncing(context, glanceId, true)
+        try {
+            val done = withTimeoutOrNull(REFRESH_TIMEOUT_MS) { WidgetSyncWorker.syncWidgets(context) }
+            if (done != true) WidgetSyncWorker.enqueueOnce(context)
+        } finally {
+            withContext(NonCancellable) { setSyncing(context, glanceId, false) }
+        }
+    }
+
+    private suspend fun setSyncing(context: Context, glanceId: GlanceId, syncing: Boolean) {
+        updateAppWidgetState(context, glanceId) { if (syncing) it[SYNCING_KEY] = true else it.remove(SYNCING_KEY) }
+        AgentNotifierWidget().updateAll(context)
+        UsageWidget().updateAll(context)
     }
 }
 
@@ -95,34 +120,42 @@ internal fun Rule() {
 }
 
 /**
- * 見出しの帯。左にアイコンと中身、右に最後に同期した時刻。タップでアプリを開く。時刻をタップすると、すぐに同期する。
+ * 見出しの行。端末の画面の枠のように、中身と時刻のあいだを罫線でつなぐ。
+ * 左をタップするとアプリを開き、右（罫線と時刻）をタップすると、すぐに同期する。
  * Glance の入れ物は子を 10 個までしか持てないので、中身は少ない数にまとめて渡す
  */
 @Composable
 internal fun HeaderBar(lastSyncMs: Long, content: @Composable RowScope.() -> Unit) {
     val context = LocalContext.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = GlanceModifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clickable(actionStartActivity(openAppIntent(context))),
-    ) {
-        Image(
-            provider = ImageProvider(R.drawable.ic_agent),
-            contentDescription = "Agent Notifier",
-            colorFilter = ColorFilter.tint(ColorProvider(Orange)),
-            modifier = GlanceModifier.size(18.dp),
-        )
-        Spacer(GlanceModifier.width(8.dp))
-        content()
-        Box(contentAlignment = Alignment.CenterEnd, modifier = GlanceModifier.defaultWeight()) {
-            Text(
-                text = formatSyncTime(lastSyncMs),
-                maxLines = 1,
-                style = mono(Muted, 10),
-                modifier = GlanceModifier.clickable(actionRunCallback<RefreshAction>()),
+    val syncing = currentState<Preferences>()[SYNCING_KEY] == true
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = GlanceModifier.fillMaxWidth().height(30.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = GlanceModifier.padding(start = 10.dp).clickable(actionStartActivity(openAppIntent(context))),
+        ) {
+            Image(
+                provider = ImageProvider(R.drawable.ic_agent),
+                contentDescription = "Agent Notifier",
+                colorFilter = ColorFilter.tint(ColorProvider(Orange)),
+                modifier = GlanceModifier.size(14.dp),
             )
+            Spacer(GlanceModifier.width(6.dp))
+            content()
+        }
+        // 罫線から右端までを、同期のタップの範囲にする（時刻の文字だけでは、指で狙うには小さい）
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = GlanceModifier.defaultWeight().height(30.dp).clickable(actionRunCallback<RefreshAction>()),
+        ) {
+            Spacer(GlanceModifier.width(4.dp))
+            Box(modifier = GlanceModifier.defaultWeight().height(1.dp).background(ColorProvider(Frame)), content = {})
+            Spacer(GlanceModifier.width(6.dp))
+            Text(
+                text = if (syncing) "sync…" else formatSyncTime(lastSyncMs),
+                maxLines = 1,
+                style = mono(if (syncing) Orange else Muted, 10),
+            )
+            Spacer(GlanceModifier.width(10.dp))
         }
     }
 }

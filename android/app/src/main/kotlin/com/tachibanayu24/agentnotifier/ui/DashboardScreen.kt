@@ -48,6 +48,7 @@ import com.tachibanayu24.agentnotifier.data.SessionState
 import com.tachibanayu24.agentnotifier.data.agentMark
 import com.tachibanayu24.agentnotifier.widget.Blue
 import com.tachibanayu24.agentnotifier.widget.Frame
+import com.tachibanayu24.agentnotifier.widget.GAUGE_CELLS
 import com.tachibanayu24.agentnotifier.widget.IdleColor
 import com.tachibanayu24.agentnotifier.widget.Ink
 import com.tachibanayu24.agentnotifier.widget.Muted
@@ -65,6 +66,7 @@ import com.tachibanayu24.agentnotifier.widget.WaitingTint
 import com.tachibanayu24.agentnotifier.widget.WidgetRow
 import com.tachibanayu24.agentnotifier.widget.WorkingColor
 import com.tachibanayu24.agentnotifier.widget.formatSyncTime
+import com.tachibanayu24.agentnotifier.widget.gaugeFilled
 import com.tachibanayu24.agentnotifier.widget.machineColorOf
 import com.tachibanayu24.agentnotifier.widget.machineInkOf
 import com.tachibanayu24.agentnotifier.widget.machineLabel
@@ -320,8 +322,10 @@ private fun WindowBlock(window: UsageWindowRow) {
             Text(text = "${window.percent}%", style = mono(color, 16, bold = true))
             window.forecast?.let { Text(text = "→$it%", maxLines = 1, style = mono(Red, 10)) }
         }
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Rule)) {
-            Box(Modifier.fillMaxWidth(window.percent.coerceIn(0, 100) / 100f).fillMaxHeight().background(color))
+        // 端末の画面のメーターのように、升を並べる
+        val filled = gaugeFilled(window.percent)
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
+            repeat(GAUGE_CELLS) { i -> Box(Modifier.weight(1f).height(7.dp).background(if (i < filled) color else Rule)) }
         }
     }
 }

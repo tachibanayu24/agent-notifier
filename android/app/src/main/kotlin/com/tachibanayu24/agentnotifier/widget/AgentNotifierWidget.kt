@@ -84,7 +84,6 @@ private fun colorOf(state: SessionState) = when (state) {
 private fun WidgetUi(state: WidgetState) {
     WidgetFrame {
         Header(state)
-        Rule()
         if (state.rows.isEmpty()) EmptyBody("\$ no sessions") else Body(state.rows)
     }
 }

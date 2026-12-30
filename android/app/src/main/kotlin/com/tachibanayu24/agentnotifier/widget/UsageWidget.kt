@@ -12,13 +12,14 @@ import androidx.glance.LocalSize
 import androidx.glance.ImageProvider
 import androidx.glance.ColorFilter
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
 import androidx.glance.currentState
+import androidx.glance.background
 import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
@@ -61,7 +62,6 @@ private fun UsageUi(state: UsageState, widthDp: Float) {
         HeaderBar(state.lastSyncMs) {
             Text(text = "USAGE", maxLines = 1, style = mono(Muted, 10, bold = true))
         }
-        Rule()
         if (state.accounts.isEmpty()) {
             EmptyBody("\$ no usage")
         } else {
@@ -101,7 +101,7 @@ private fun AccountCell(account: UsageAccountRow, modifier: GlanceModifier) {
     }
 }
 
-/** 枠 1 つ分。名前と残り時間、割合と見込み、ゲージの順 */
+/** 枠 1 つ分。名前、割合と見込み、ゲージ、残り時間の順 */
 @Composable
 private fun WindowBlock(window: UsageWindowRow) {
     val color = when (window.level) {
@@ -110,7 +110,7 @@ private fun WindowBlock(window: UsageWindowRow) {
         UsageLevel.Critical -> Red
     }
     Column(modifier = GlanceModifier.fillMaxWidth().padding(top = 5.dp)) {
-        Text(text = listOfNotNull(window.label, window.remaining).joinToString(" "), maxLines = 1, style = mono(Muted, 9))
+        Text(text = window.label, maxLines = 1, style = mono(Muted, 9))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(text = "${window.percent}%", maxLines = 1, style = mono(color, 14, bold = true))
             window.forecast?.let {
@@ -118,11 +118,16 @@ private fun WindowBlock(window: UsageWindowRow) {
                 Text(text = "→$it%", maxLines = 1, style = mono(Red, 9))
             }
         }
-        LinearProgressIndicator(
-            progress = window.percent.coerceIn(0, 100) / 100f,
-            color = ColorProvider(color),
-            backgroundColor = ColorProvider(Rule),
-            modifier = GlanceModifier.fillMaxWidth().height(2.dp),
-        )
+        // 端末の画面のメーターのように、升を並べる。Glance の入れ物は子を 10 個までしか持てないので、升のあいだの余白は升の中に取る
+        val filled = gaugeFilled(window.percent)
+        Row(modifier = GlanceModifier.fillMaxWidth().padding(top = 2.dp)) {
+            repeat(GAUGE_CELLS) { i ->
+                Box(modifier = GlanceModifier.defaultWeight().height(6.dp).padding(end = 2.dp)) {
+                    Box(modifier = GlanceModifier.fillMaxSize().background(ColorProvider(if (i < filled) color else Rule)), content = {})
+                }
+            }
+        }
+        // 列が狭いので、残り時間は名前の横ではなく、ゲージの下に分ける（横に並べると切れる）
+        window.remaining?.let { Text(text = "↻ $it", maxLines = 1, style = mono(IdleColor, 9)) }
     }
 }

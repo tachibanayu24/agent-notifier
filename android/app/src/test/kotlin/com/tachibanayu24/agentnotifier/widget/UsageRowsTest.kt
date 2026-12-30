@@ -28,6 +28,11 @@ class UsageAgentTest {
     }
 
     @Test
+    fun gaugeFillsInProportionAndShowsAtLeastOneCellWhenUsed() {
+        assertEquals(listOf(0, 1, 5, 8, 10, 10), listOf(0, 1, 50, 78, 100, 140).map { gaugeFilled(it) })
+    }
+
+    @Test
     fun columnsFollowTheWidthAndTheNumberOfAccounts() {
         assertEquals(listOf(1, 2, 3, 3), listOf(100f, 180f, 260f, 400f).map { usageColumns(it, 3) })
         assertEquals(1, usageColumns(400f, 1))
