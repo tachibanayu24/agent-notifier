@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
@@ -71,15 +72,14 @@ private fun machineHue(row: WidgetRow): Color = row.machineColor?.let { Color(it
 /** 待機中の行か。マシンのラベルを、状態のラベルと同じように、無効のような見た目に抑える */
 private fun dimmed(row: WidgetRow) = row.state == SessionState.Idle
 
-/** マシンのラベルの地の色。待機中は、色を薄く残す */
-internal fun machineColorOf(row: WidgetRow): Color = machineHue(row).let { if (dimmed(row)) it.copy(alpha = 0.22f) else it }
+/** 待機中のラベルで、マシンの色に地の色を混ぜる割合。IDLE のラベルと同じくらいの暗さの塗りにして、色みだけを残す */
+private const val DIM = 0.6f
 
-/** マシンのラベルの文字の色。待機中は、マシンの色そのもの。それ以外は、地が明るければ暗い色、暗ければ明るい色 */
-internal fun machineInkOf(row: WidgetRow): Color = when {
-    dimmed(row) -> machineHue(row)
-    row.machineColor?.let(::isLight) != false -> Panel
-    else -> Ink
-}
+/** マシンのラベルの地の色。待機中は、地の色を混ぜて暗くする */
+internal fun machineColorOf(row: WidgetRow): Color = machineHue(row).let { if (dimmed(row)) lerp(it, Panel, DIM) else it }
+
+/** マシンのラベルの文字の色。待機中は、IDLE のラベルと同じ暗い色。それ以外は、地が明るければ暗い色、暗ければ明るい色 */
+internal fun machineInkOf(row: WidgetRow): Color = if (dimmed(row) || row.machineColor?.let(::isLight) != false) Panel else Ink
 
 internal fun mono(color: Color, size: Int, bold: Boolean = false) = TextStyle(
     color = ColorProvider(color),
