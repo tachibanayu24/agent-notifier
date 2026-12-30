@@ -333,6 +333,17 @@ test('同じミリ秒の終了と再開にも順序を残し、後の待ちだ�
   }
 })
 
+test('生存一覧を取得するまでに消えたセッションの終了を取得時刻で記録し、送信元は残す', async () => {
+  const db = database()
+  await applyEvent(db, event('dead', 'wait', 200), 200)
+  await applyEvent(db, event('new', 'start', 300), 300)
+  const got = await applyEvent(db, event('sender', 'prompt', 150, { alive: { claude: [] }, alive_at: 300 }), 310)
+  assert.deepEqual(got.ended, ['dead'])
+  assert.deepEqual(states(db), { sender: 'working', new: 'idle' })
+  assert.deepEqual(got.others.map(dataOf), [{ type: 'sync', session_id: 'dead', state: 'ended', at: '300', event_id: 'prompt:150' }])
+  assert.equal((await applyEvent(db, event('dead', 'wait', 250), 320)).applied, false)
+})
+
 test('生存一覧の新しさは、出来事が起きた時刻ではなく、一覧を取った時刻で比べる', async () => {
   const db = database()
   await applyEvent(db, event('x', 'wait', 100), 100)

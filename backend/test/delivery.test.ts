@@ -237,6 +237,74 @@ test('送り直す前にトークンが変わっても、未送信の端末の�
   assert.deepEqual(backend.sent.map((m) => m.token), ['new'])
 })
 
+for (const lost of ['削除済み', 'トークン無効']) {
+  test(`利用枠の再送先がすべて${lost}で一度も届かなければ、再登録後に同じしきい値を通知する`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: NOW })
+    const backend = start(t)
+    const usage = { accounts: [{ name: 'claude', windows: [{ label: '5h', used: 91 }] }] }
+    backend.fcm = () => failure(503)
+    await backend.post('/v1/usage', usage)
+    if (lost === '削除済み') backend.db.query('DELETE FROM devices')
+    backend.fcm = () => failure(404, 'UNREGISTERED')
+    await nextCron(t, backend)
+    await backend.post('/v1/devices/register', { device_id: 'phone', fcm_token: 'new' })
+    backend.fcm = ok
+    backend.sent.length = 0
+    await backend.post('/v1/usage', usage)
+    await backend.post('/v1/usage', usage)
+    assert.deepEqual(backend.sent.map((m) => [m.token, m.data.title]), [['new', '[90%] claude 5h']])
+  })
+}
+
+test('100% の再送先を失っても、通知済みの 90% は再通知しない', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const backend = start(t)
+  const usage = (used: number) => backend.post('/v1/usage', { accounts: [{ name: 'claude', windows: [{ label: '5h', used }] }] })
+  await usage(91)
+  backend.fcm = () => failure(503)
+  await usage(100)
+  backend.fcm = () => failure(404, 'UNREGISTERED')
+  await nextCron(t, backend)
+  await backend.post('/v1/devices/register', { device_id: 'phone', fcm_token: 'new' })
+  backend.fcm = ok
+  backend.sent.length = 0
+  await usage(91)
+  await usage(100)
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[100%] claude 5h'])
+})
+
+test('利用枠が再送で一部の端末に届いたら、残りのトークンが無効になっても同じしきい値を再通知しない', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const backend = start(t, { devices: ['phone', 'tablet'] })
+  const usage = { accounts: [{ name: 'claude', windows: [{ label: '5h', used: 91 }] }] }
+  backend.fcm = () => failure(503)
+  await backend.post('/v1/usage', usage)
+  backend.fcm = (m) => m.token === 'phone' ? ok(m) : failure(503)
+  await nextCron(t, backend)
+  backend.fcm = () => failure(404, 'UNREGISTERED')
+  await nextCron(t, backend)
+  backend.fcm = ok
+  assert.equal((await backend.post('/v1/usage', usage)).body.notified, 0)
+})
+
+test('利用枠の再送時にリセットまでの残り時間を計算し直す', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const backend = start(t)
+  backend.fcm = () => failure(503)
+  await backend.post('/v1/usage', { accounts: [{ name: 'claude', windows: [
+    { label: '5h', used: 91, resets_at: NOW + 2 * 3600_000 },
+    { label: '7d', used: 100, resets_at: NOW + 2 * 3600_000 },
+  ] }] })
+  backend.fcm = ok
+  backend.sent.length = 0
+  t.mock.timers.setTime(NOW + 3600_000)
+  await backend.cron()
+  assert.deepEqual(Object.fromEntries(backend.sent.map((m) => [m.data.title, m.data.body])), {
+    '[90%] claude 5h': 'リセットまで 1 時間',
+    '[100%] claude 7d': '枠を使い切りました。リセットまで 1 時間',
+  })
+})
+
 test('見回りでは、リセットされた枠と、次のしきい値を知らせた枠を送り直さない', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW })
   const backend = start(t, { devices: ['phone', 'tablet'] })
@@ -254,6 +322,29 @@ test('見回りでは、リセットされた枠と、次のしきい値を知�
   await nextCron(t, backend)
   assert.deepEqual(backend.sent.map((m) => [m.token, m.data.title]), [['phone', '[90%] claude 30m']])
 })
+
+for (const kind of ['DOWN', 'UP']) {
+  test(`[${kind}] が全端末で一時的に失敗しても Retry-After まで再送しない`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: NOW })
+    const backend = start(t)
+    const beat = () => backend.post('/v1/heartbeat', { machine: 'mini' })
+    backend.db.query('INSERT INTO heartbeats (machine, seen_at, alerted_at) VALUES (?, ?, ?)', 'mini', NOW - 3600_000, kind === 'DOWN' ? null : NOW - 600_000)
+    backend.fcm = () => failure(429, undefined, { 'Retry-After': '3600' })
+    if (kind === 'DOWN') await backend.cron()
+    else await beat()
+    backend.fcm = ok
+    await nextCron(t, backend)
+    t.mock.timers.setTime(NOW + 3600_000 - 1)
+    if (kind === 'UP') await beat()
+    await backend.cron()
+    const title = `[${kind}] mini`
+    assert.deepEqual(backend.sent.map((m) => m.data.title), [title])
+    t.mock.timers.setTime(NOW + 3600_000)
+    await backend.cron()
+    await backend.cron()
+    assert.deepEqual(backend.sent.map((m) => m.data.title), [title, title])
+  })
+}
 
 test('途絶えと復帰を一部の端末にだけ送れたら、見回りで残りの端末だけに送り直す', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW })

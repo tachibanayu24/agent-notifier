@@ -192,20 +192,21 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
     // ほかのセッションの出来事に付いた一覧も、同じマシンとエージェントなら、最後に取ったものだけを使う
     const current = `machine = ?2 AND COALESCE(agent, '') = ?3
       AND NOT EXISTS (SELECT 1 FROM alive_lists WHERE machine = ?2 AND agent = ?3 AND taken_at >= ?5)`
-    const gone = `${current} AND event_at < ?1 AND session_id NOT IN (SELECT value FROM json_each(?4))`
+    // 出来事のあとに一覧を取るので、送信元自身は一覧に無くても消さない
+    const gone = `${current} AND session_id != ?1 AND event_at < ?5 AND session_id NOT IN (SELECT value FROM json_each(?4))`
     const args = [event.machine, agent, JSON.stringify(alive), takenAt]
     writes.push(
       absent(
-        `SELECT session_id, ?1, ?6, CASE WHEN ${OWES_CLEAR} THEN json_set(?7, '$.data.session_id', session_id) END FROM sessions WHERE ${gone}`,
-        at,
+        `SELECT session_id, ?5, ?6, CASE WHEN ${OWES_CLEAR} THEN json_set(?7, '$.data.session_id', session_id) END FROM sessions WHERE ${gone}`,
+        event.session_id,
         ...args,
         seq,
-        pending(syncData('', 'ended', origin)),
+        pending(syncData('', 'ended', { ...origin, at: takenAt })),
       ),
     )
     removals.push(writes.length)
     writes.push(
-      db.prepare(`DELETE FROM sessions WHERE ${gone} RETURNING session_id`).bind(at, ...args),
+      db.prepare(`DELETE FROM sessions WHERE ${gone} RETURNING session_id`).bind(event.session_id, ...args),
       // 出来事は無いが生きているセッションが、古い行として消されないようにする
       db.prepare(`UPDATE sessions SET updated_at = ?1 WHERE ${current} AND updated_at < ?6
                   AND session_id IN (SELECT value FROM json_each(?4))`).bind(now, ...args, now - KEEP_ALIVE_EVERY_MS),

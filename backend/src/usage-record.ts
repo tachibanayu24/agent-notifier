@@ -4,7 +4,7 @@ import { pendingAlert, retryFor } from './delivery.ts'
 import { messageOf } from './messages.ts'
 import { push, type PushEnv } from './push.ts'
 import { SENDING_MS } from './sessions.ts'
-import { usageAlerts, withoutUnsent, type Alerted, type UsageAccount } from './usage.ts'
+import { lastDelivered, usageAlerts, usageBody, withoutUnsent, type Alerted, type UsageAccount } from './usage.ts'
 
 /** 読んでから書くまでのあいだに、ほかの POST が記録を書き換えていたときに、読み直してやり直す回数 */
 const ATTEMPTS = 5
@@ -31,7 +31,7 @@ export async function claimAlerts(db: D1Database, accounts: UsageAccount[], now:
     const { alerts, alerted } = usageAlerts(before, accounts, now)
     const keys = alerts.map((alert) => {
       const key = alert.session_id.slice('usage:'.length)
-      alerted[key]!.unsent = pendingAlert(alert, now)
+      alerted[key]!.unsent = { ...pendingAlert(alert, now), previous: lastDelivered(before[key]) }
       return key
     })
     const changed = current?.accounts !== json
@@ -66,8 +66,8 @@ export async function deliverAlerts(env: PushEnv, claimed: Claimed): Promise<num
     return { key, pending, result }
   }))
   const notified = results.filter(({ result }) => result && result.sent > 0).length
-  // 端末が無いときは、これまでどおり、次に数字が届いたときに送り直す
-  const failed = results.filter(({ pending, result }) => !pending.devices && result?.sent === 0 && !result.retry.length)
+  // 初回から一度も届かず再送先もなくなったら、次に数字が届いたときに送り直す
+  const failed = results.filter(({ pending, result }) => !pending.delivered && result?.sent === 0 && !result.retry.length)
   for (let i = 0; i < ATTEMPTS; i++) {
     const row = await env.DB.prepare('SELECT alerted FROM usage WHERE id = 1').first<{ alerted: string }>()
     if (!row) break
@@ -75,8 +75,10 @@ export async function deliverAlerts(env: PushEnv, claimed: Claimed): Promise<num
     for (const { key, pending, result } of results) {
       if (!result || JSON.stringify(next[key]?.unsent) !== JSON.stringify(pending)) continue
       const retry = retryFor(pending, result)
-      if (retry) next[key]!.unsent = retry
-      else delete next[key]!.unsent
+      if (retry) {
+        if (result.sent > 0) retry.delivered = true
+        next[key]!.unsent = retry
+      } else delete next[key]!.unsent
     }
     if (JSON.stringify(next) === row.alerted || await save(env.DB, row.alerted, next)) return notified
   }
@@ -89,6 +91,7 @@ export async function retryAlerts(env: PushEnv, now: number): Promise<void> {
   const row = await env.DB.prepare('SELECT alerted FROM usage WHERE id = 1').first<{ alerted: string }>()
   if (!row) return
   const alerted = JSON.parse(row.alerted) as Alerted
+  const before: Alerted = {}
   const keys: string[] = []
   for (const [key, entry] of Object.entries(alerted)) {
     if (!entry.unsent || entry.unsent.not_before > now) continue
@@ -97,9 +100,11 @@ export async function retryAlerts(env: PushEnv, now: number): Promise<void> {
       continue
     }
     entry.unsent.not_before = now + SENDING_MS
+    entry.unsent.data.body = usageBody(entry, now)
+    if (entry.unsent.previous) before[key] = entry.unsent.previous
     keys.push(key)
   }
   if (JSON.stringify(alerted) !== row.alerted && await save(env.DB, row.alerted, alerted)) {
-    await deliverAlerts(env, { changed: false, keys, before: {}, alerted })
+    await deliverAlerts(env, { changed: false, keys, before, alerted })
   }
 }

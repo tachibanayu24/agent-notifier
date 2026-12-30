@@ -128,19 +128,28 @@ app.post('/v1/heartbeat', async (c) => {
       continue
     }
     const recovered = row.alerted_at !== null
-    const up = recovered ? pendingAlert(upNotification(row, now), now) : claimHeartbeat(row, now)
-    if (!(await writeHeartbeat(db, row, now, null, up ? JSON.stringify(up) : row.unsent))) continue
+    const { pending } = heartbeatRetry(row)
+    const up = recovered ? pendingAlert(upNotification(row, now), now) : claimHeartbeat(pending, now)
+    const unsent = up ?? pending
+    if (!(await writeHeartbeat(db, row, now, null, unsent && JSON.stringify(unsent)))) continue
     if (up) await deliverHeartbeat(c.env, machine, up)
     return c.json({ ok: true, recovered })
   }
   return c.json({ error: 'heartbeat is being updated' }, 503)
 })
 
+/** 途絶えが 1 台にも届かないまま復帰したら、前の復帰の再送だけが必要になる */
+type DeferredDown = { not_before: number; previous: PendingAlert | null }
+
+function heartbeatRetry(row: MachineRow) {
+  const saved = row.unsent ? JSON.parse(row.unsent) as PendingAlert | DeferredDown : null
+  if (saved && 'previous' in saved) return { downNotBefore: saved.not_before, pending: saved.previous }
+  return { downNotBefore: 0, pending: saved }
+}
+
 /** 見回りとハートビートが重なっても、片方だけが送り直す */
-function claimHeartbeat(row: MachineRow, now: number): PendingAlert | null {
-  if (!row.unsent) return null
-  const pending = JSON.parse(row.unsent) as PendingAlert
-  return pending.not_before <= now ? { ...pending, not_before: now + SENDING_MS } : null
+function claimHeartbeat(pending: PendingAlert | null, now: number): PendingAlert | null {
+  return pending && pending.not_before <= now ? { ...pending, not_before: now + SENDING_MS } : null
 }
 
 async function writeHeartbeat(db: D1Database, row: MachineRow, seen: number, alerted: number | null, unsent: string | null): Promise<boolean> {
@@ -156,16 +165,18 @@ async function deliverHeartbeat(env: PushEnv, machine: string, pending: PendingA
   const result = await push(env, messageOf(pending.data), pending.devices).catch(() => null)
   if (!result) return
   const json = JSON.stringify(pending)
+  let retry = retryFor(pending, result)
   if (beforeDown && result.sent === 0) {
-    // 途絶えを 1 台にも送れなかったら、前の復帰の送り直しも含めて印を戻す
+    // 途絶えを通知済みにせず、次の見回りでも FCM の指定時刻まで待つ
+    const previous = heartbeatRetry(beforeDown).pending
+    const unsent = retry ? { not_before: retry.not_before, previous } satisfies DeferredDown : previous
     await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1, unsent = ?2 WHERE machine = ?3 AND unsent = ?4')
-      .bind(beforeDown.alerted_at, beforeDown.unsent, machine, json).run()
+      .bind(beforeDown.alerted_at, unsent && JSON.stringify(unsent), machine, json).run()
     return
   }
-  let retry = retryFor(pending, result)
   if (!pending.devices && result.sent === 0) {
-    // まだ 1 台にも送れていなければ、次のハートビートか見回りで、登録された端末に送り直す
-    retry = { ...pending, not_before: 0 }
+    // まだ 1 台にも送れていなければ、再登録された端末も再送先に含める
+    retry = { ...pending, not_before: retry?.not_before ?? 0 }
   }
   await env.DB.prepare('UPDATE heartbeats SET unsent = ?1 WHERE machine = ?2 AND unsent = ?3')
     .bind(retry && JSON.stringify(retry), machine, json).run()
@@ -183,13 +194,15 @@ async function alertSilentMachines(env: Bindings): Promise<void> {
   const rows = await env.DB.prepare('SELECT machine, seen_at, alerted_at, unsent FROM heartbeats').all<MachineRow>()
   const silent = new Set(overdue(rows.results, now))
   for (const row of rows.results) {
+    const retry = heartbeatRetry(row)
     if (silent.has(row)) {
+      if (now < retry.downNotBefore) continue
       const down = pendingAlert(downNotification(row, now), now)
       if (await writeHeartbeat(env.DB, row, row.seen_at, now, JSON.stringify(down))) {
         await deliverHeartbeat(env, row.machine, down, row)
       }
     } else {
-      const pending = claimHeartbeat(row, now)
+      const pending = claimHeartbeat(retry.pending, now)
       if (pending && await writeHeartbeat(env.DB, row, row.seen_at, row.alerted_at, JSON.stringify(pending))) {
         await deliverHeartbeat(env, row.machine, pending)
       }
