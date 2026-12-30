@@ -16,6 +16,7 @@ export interface Database {
 export interface SessionRow {
   session_id: string
   machine: string
+  machine_color: string | null
   agent: string | null
   workspace: string | null
   name: string | null
@@ -122,7 +123,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
   // 前の内容の読み取りも、書き込みと同じバッチ（1 つのトランザクション）に入れる。
   // 別々に読むと、同時に届いた出来事どうしで、変わったかどうかを見誤る
   const writes: Statement[] = [
-    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine FROM sessions WHERE session_id = ?').bind(event.session_id),
+    db.prepare('SELECT state, agent, workspace, name, cwd, url, machine, machine_color FROM sessions WHERE session_id = ?').bind(event.session_id),
   ]
   if (state === null) {
     writes.push(
@@ -158,11 +159,11 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
       db
         .prepare(
           // ワークスペースの名前は、急いで送る出来事（本人が止めたとき）には付いてこない。そのときは前の名前を残す
-          `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at, event_id, event_ids, event, unsent)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, json_array(?11), ?12, ?13
+          `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at, event_id, event_ids, event, unsent, machine_color)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, json_array(?11), ?12, ?13, ?15
            WHERE NOT EXISTS (SELECT 1 FROM absent_sessions WHERE session_id = ?1 AND event_at >= ?10)
            ON CONFLICT(session_id) DO UPDATE SET
-             machine = excluded.machine, agent = excluded.agent,
+             machine = excluded.machine, machine_color = excluded.machine_color, agent = excluded.agent,
              workspace = COALESCE(excluded.workspace, sessions.workspace), name = excluded.name,
              cwd = excluded.cwd, url = excluded.url, updated_at = excluded.updated_at, event_at = excluded.event_at,
              unsent = CASE WHEN ?13 IS NOT NULL THEN ?13 WHEN ${OWES_CLEAR} THEN ?14 END,
@@ -172,7 +173,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
            WHERE excluded.event_at >= sessions.event_at AND NOT ${seen('?11')}
            RETURNING session_id, state, unsent`,
         )
-        .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at, id, event.event, notice, clear),
+        .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at, id, event.event, notice, clear, event.machine_color),
     )
   }
 
@@ -218,7 +219,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
   }
 
   const results = await db.batch(writes)
-  type Shown = Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine'>
+  type Shown = Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine' | 'machine_color'>
   const current = rowsOf<Shown>(results[0])[0] ?? null
   const written = rowsOf<{ session_id: string; state?: State; unsent?: string | null }>(results[2])[0]
   const applied = written !== undefined
@@ -239,7 +240,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
     ...(state === null && applied ? [event.session_id] : []),
     ...removals.flatMap((i) => rowsOf<{ session_id: string }>(results[i]).map((row) => row.session_id)),
   ]
-  const shown = (row: Shown) => JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine])
+  const shown = (row: Shown) => JSON.stringify([row.state, row.agent, row.workspace, row.name, row.cwd, row.url, row.machine, row.machine_color])
   const selfChanged =
     applied &&
     (after === null ||

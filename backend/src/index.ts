@@ -91,7 +91,7 @@ app.get('/v1/sessions', async (c) => {
   const db = c.env.DB
   const now = Date.now()
   const rows = await db
-    .prepare(`SELECT session_id, machine, agent, workspace, name, cwd, url, state, since, ${HAS_NOTICE} AS notice FROM sessions WHERE updated_at >= ?`)
+    .prepare(`SELECT session_id, machine, machine_color, agent, workspace, name, cwd, url, state, since, ${HAS_NOTICE} AS notice FROM sessions WHERE updated_at >= ?`)
     .bind(now - STALE_AFTER_MS)
     .all<SessionRow & { notice: number }>()
   c.executionCtx.waitUntil(sweep(db, now, STALE_AFTER_MS).catch(() => {}))

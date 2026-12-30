@@ -608,6 +608,9 @@ export function loadConfig(path) {
 
 const machineName = (config) => config.AGENT_NOTIFIER_MACHINE || hostname().split('.')[0]
 
+/** そのマシンを表す色（`#rrggbb`）。一覧で、マシンの名前のラベルに使う。設定に無い、形が違うときは null */
+export const machineColor = (config) => (/^#[0-9a-f]{6}$/i.test(config.AGENT_NOTIFIER_MACHINE_COLOR ?? '') ? config.AGENT_NOTIFIER_MACHINE_COLOR : null)
+
 /** 通知の本文にする文字列の長さの上限。バックエンドでも切るが、長い発言をそのまま送らない */
 export const MESSAGE_LIMIT = 1000
 
@@ -637,6 +640,7 @@ export function buildEvent(event, input, { agent, id, at, env, config, name, wor
   return {
     id,
     machine: machineName(config),
+    machine_color: machineColor(config),
     agent: agent.id,
     session_id: input.session_id,
     event,

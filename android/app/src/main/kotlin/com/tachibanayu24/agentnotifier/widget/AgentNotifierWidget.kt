@@ -145,18 +145,32 @@ private fun SessionRow(row: WidgetRow) {
             // Glance の入れ物は子を 10 個までしか持てないので、印と余白を 1 つにまとめる
             agentMark(row.agent)?.let { AgentIcon(it) }
             Column(modifier = GlanceModifier.defaultWeight()) {
-                Text(
-                    text = row.title,
-                    maxLines = 1,
-                    style = mono(if (row.state == SessionState.Idle) Muted else Ink, 12, bold = true),
-                )
-                row.subtitle?.let { Text(text = it, maxLines = 1, style = mono(Muted, 10)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    row.machine?.let { MachineLabel(machineLabel(it), machineColorOf(row), machineInkOf(row)) }
+                    Text(
+                        text = row.title,
+                        maxLines = 1,
+                        style = mono(if (row.state == SessionState.Idle) Muted else Ink, 12, bold = true),
+                    )
+                }
+                row.name?.let { Text(text = it, maxLines = 1, style = mono(Muted, 10)) }
             }
             Spacer(GlanceModifier.width(8.dp))
             Text(text = row.elapsed, maxLines = 1, style = mono(if (waiting) color else Muted, 11))
             Spacer(GlanceModifier.width(12.dp))
         }
         Rule()
+    }
+}
+
+/** マシンの名前のラベル。地の色がマシンを表す。右に、題とのあいだの余白を含む */
+@Composable
+private fun MachineLabel(name: String, color: Color, ink: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(modifier = GlanceModifier.background(ColorProvider(color)).cornerRadius(3.dp).padding(horizontal = 4.dp)) {
+            Text(text = name, maxLines = 1, style = mono(ink, 9, bold = true))
+        }
+        Spacer(GlanceModifier.width(6.dp))
     }
 }
 

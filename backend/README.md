@@ -72,6 +72,7 @@ npm run typecheck
 - `session_id` holds letters, digits, `_` and `-` only (rejected otherwise), so that it can't collide with the keys of other notifications (`machine:…`, `usage:…`).
 - `url` is accepted only when it starts with `https://` and is ASCII.
 - A row that has received no event for seven days is removed.
+- `machine_color` is the color that stands for the machine, as `#rrggbb` (optional; anything else is ignored). The app and the widget paint the machine's label with it.
 - Length limits: `machine` 80 and `session_id` 200 (rejected beyond that), `workspace` and `name` 120, `cwd` 1000, `url` 500 characters.
 
 `agent` is the name of the agent running the session (`claude`, `codex`, `agy`). The backend keeps no list of agents: anything up to 32 characters of lowercase letters, digits and hyphens is stored and returned as it is.

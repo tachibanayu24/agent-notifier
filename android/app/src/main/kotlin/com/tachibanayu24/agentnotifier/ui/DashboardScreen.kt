@@ -64,6 +64,9 @@ import com.tachibanayu24.agentnotifier.widget.WaitingTint
 import com.tachibanayu24.agentnotifier.widget.WidgetRow
 import com.tachibanayu24.agentnotifier.widget.WorkingColor
 import com.tachibanayu24.agentnotifier.widget.formatSyncTime
+import com.tachibanayu24.agentnotifier.widget.machineColorOf
+import com.tachibanayu24.agentnotifier.widget.machineInkOf
+import com.tachibanayu24.agentnotifier.widget.machineLabel
 import com.tachibanayu24.agentnotifier.widget.stateLabel
 import com.tachibanayu24.agentnotifier.widget.summarize
 
@@ -207,19 +210,33 @@ private fun SessionRow(row: WidgetRow) {
             Spacer(Modifier.width(8.dp))
         }
         Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
-            Text(
-                text = row.title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = mono(if (row.state == SessionState.Idle) Muted else Ink, 15, bold = true),
-            )
-            row.subtitle?.let { Text(text = it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono(Muted, 12)) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.machine?.let { MachineLabel(machineLabel(it), machineColorOf(row), machineInkOf(row)) }
+                Text(
+                    text = row.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = mono(if (row.state == SessionState.Idle) Muted else Ink, 15, bold = true),
+                )
+            }
+            row.name?.let { Text(text = it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono(Muted, 12)) }
         }
         Spacer(Modifier.width(10.dp))
         Text(text = row.elapsed, style = mono(if (waiting) color else Muted, 13))
         Spacer(Modifier.width(14.dp))
     }
     Line()
+}
+
+/** マシンの名前のラベル。地の色がマシンを表す */
+@Composable
+private fun MachineLabel(name: String, color: Color, ink: Color) {
+    Text(
+        text = name,
+        maxLines = 1,
+        style = mono(ink, 11, bold = true),
+        modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(color).padding(horizontal = 5.dp, vertical = 1.dp),
+    )
 }
 
 @Composable

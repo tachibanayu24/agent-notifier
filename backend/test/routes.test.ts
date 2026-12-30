@@ -33,6 +33,14 @@ test('形の合わない本文は 400 で断る', async (t) => {
   }
 })
 
+test('一覧に、マシンを表す色を出す', async (t) => {
+  const backend = start(t)
+  await backend.post('/v1/events', { ...wait, machine_color: '#f5a9c8' })
+  await backend.post('/v1/events', { ...wait, session_id: 's2', machine: 'mini' })
+  const sessions = (await backend.get('/v1/sessions')).body.sessions as { session_id: string; machine_color: string | null }[]
+  assert.deepEqual(Object.fromEntries(sessions.map((s) => [s.session_id, s.machine_color])), { s1: '#f5a9c8', s2: null })
+})
+
 test('確認待ちを、登録されているすべての端末へ送り、一覧に出す', async (t) => {
   const backend = start(t, { devices: ['phone', 'tablet'] })
   const got = await backend.post('/v1/events', wait)

@@ -10,6 +10,8 @@ export interface HookEvent {
   /** 出来事ごとの ID。送り直しでは同じ値が届く。送らない古いフックでは null */
   id: string | null
   machine: string
+  /** そのマシンを表す色（`#rrggbb`）。一覧で、マシンの名前のラベルに使う。フックの設定に無ければ null */
+  machine_color: string | null
   /** セッションを動かしているエージェント（`claude`、`codex` など）。フックの agents/ にある `id`。分からなければ null */
   agent: string | null
   session_id: string
@@ -70,6 +72,10 @@ export const clip = (value: string, max: number): string => value.slice(0, max).
 const agentId = (value: unknown): string | null =>
   typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value) ? value : null
 
+/** マシンを表す色。`#rrggbb` だけを通し、小文字にそろえる */
+const color = (value: unknown): string | null =>
+  typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null
+
 /** 端末で開かせる URL。https だけを通す。FCM の上限に収まる長さか分かるように、ASCII の文字だけにする */
 const httpsUrl = (value: unknown): string | null => {
   const url = text(value, LIMITS.url)
@@ -101,6 +107,7 @@ export function parseEvent(body: unknown): HookEvent | null {
   return {
     id: eventId(b.id),
     machine,
+    machine_color: color(b.machine_color),
     agent: agentId(b.agent),
     session_id,
     event,

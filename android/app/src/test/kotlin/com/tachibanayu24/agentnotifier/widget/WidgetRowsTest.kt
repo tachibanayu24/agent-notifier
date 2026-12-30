@@ -56,7 +56,8 @@ class WidgetRowsTest {
         since: Long = 0,
         url: String? = "https://claude.ai/code/session_$id",
         agent: String? = "claude",
-    ) = Session(sessionId = id, machine = machine, agent = agent, workspace = workspace, name = name, cwd = cwd, state = state, since = since, url = url)
+        machineColor: String? = null,
+    ) = Session(sessionId = id, machine = machine, machineColor = machineColor, agent = agent, workspace = workspace, name = name, cwd = cwd, state = state, since = since, url = url)
 
     @Test
     fun buildsRow() {
@@ -159,13 +160,39 @@ class WidgetRowsTest {
     }
 
     @Test
-    fun subtitleJoinsMachineAndName() {
-        fun row(machine: String?, name: String?) =
-            WidgetRow("s", SessionState.Idle, "t", name = name, machine = machine, elapsed = "now", url = null)
-        assertEquals("MacBook · 通知の実装", row("MacBook", "通知の実装").subtitle)
-        assertEquals("MacBook", row("MacBook", null).subtitle)
-        assertEquals("通知の実装", row(null, "通知の実装").subtitle)
-        assertNull(row(null, null).subtitle)
+    fun machineColorIsCarriedOnlyWhenTheMachineIsShown() {
+        val one = buildWidgetRows(SessionsResponse(now = 0, sessions = listOf(session(machineColor = "#f5a9c8"))))
+        assertEquals(listOf<Long?>(null), one.map { it.machineColor })
+        val two = buildWidgetRows(
+            SessionsResponse(
+                now = 0,
+                sessions = listOf(
+                    session(id = "a", machine = "MacBook", machineColor = "#f5a9c8"),
+                    session(id = "b", machine = "mini", machineColor = "#7DCFFF"),
+                    session(id = "c", machine = "old", machineColor = null),
+                ),
+            ),
+        )
+        assertEquals(listOf(0xFFF5A9C8L, 0xFF7DCFFFL, null), two.map { it.machineColor })
+    }
+
+    @Test
+    fun longMachineNameIsCutInTheLabel() {
+        assertEquals("M4MBA", machineLabel("M4MBA"))
+        assertEquals("12345678", machineLabel("12345678"))
+        assertEquals("yutos-m…", machineLabel("yutos-macbook-air"))
+    }
+
+    @Test
+    fun labelInkFollowsTheBrightnessOfTheColor() {
+        assertEquals(listOf(true, true, true), listOf(0xFFF5A9C8L, 0xFF7DCFFFL, 0xFFFFFFFFL).map(::isLight))
+        assertEquals(listOf(false, false, false), listOf(0xFF1A1B26L, 0xFF000000L, 0xFF3B4261L).map(::isLight))
+    }
+
+    @Test
+    fun onlyRrggbbIsReadAsAColor() {
+        assertEquals(0xFF000000L, parseRgb("#000000"))
+        for (bad in listOf(null, "", "pink", "#fff", "#f5a9c8ff", "f5a9c8", "#f5a9cg")) assertNull(bad, parseRgb(bad))
     }
 
     @Test

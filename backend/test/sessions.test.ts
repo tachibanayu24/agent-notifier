@@ -6,13 +6,13 @@ import type { Notification } from '../src/notification.ts'
 import { memoryDatabase } from './database.ts'
 
 /** セッションの行をまとめて読める、メモリ上の D1 */
-function database(): Database & { rows(): { session_id: string; state: string; agent: string | null; workspace: string | null }[] } {
+function database(): ReturnType<typeof memoryDatabase> & { rows(): { session_id: string; state: string; agent: string | null; workspace: string | null }[] } {
   const db = memoryDatabase()
   return { ...db, rows: () => db.query('SELECT session_id, state, agent, workspace FROM sessions ORDER BY session_id') as never }
 }
 
 const event = (session_id: string, name: HookEvent['event'], at: number, extra: Partial<HookEvent> = {}): HookEvent => ({
-  id: null, machine: 'MacBook', agent: 'claude', session_id, event: name, at, cwd: '/x', workspace: 'W', name: null, url: null,
+  id: null, machine: 'MacBook', machine_color: null, agent: 'claude', session_id, event: name, at, cwd: '/x', workspace: 'W', name: null, url: null,
   message: null, turn_seconds: null, alive: null, ...extra,
 })
 /** 送り直しのテストのために、ID を付けた出来事 */
@@ -40,6 +40,17 @@ test('同じ内容の出来事は、変わっていないと答える', async ()
   assert.equal((await applyEvent(db, event('a', 'prompt', 2), 100)).changed, false)
   assert.equal((await applyEvent(db, event('a', 'prompt', 3, { workspace: 'W2' }), 100)).changed, true)
   assert.equal((await applyEvent(db, event('a', 'prompt', 4, { cwd: '/y' }), 100)).changed, true)
+})
+
+test('マシンを表す色を行に残し、変わったら、一覧が変わったと答える', async () => {
+  const db = database()
+  await applyEvent(db, event('a', 'prompt', 1, { machine_color: '#f5a9c8' }), 100)
+  assert.deepEqual(db.query('SELECT machine_color FROM sessions'), [{ machine_color: '#f5a9c8' }])
+  assert.equal((await applyEvent(db, event('a', 'prompt', 2, { machine_color: '#f5a9c8' }), 100)).changed, false)
+  assert.equal((await applyEvent(db, event('a', 'prompt', 3, { machine_color: '#7dcfff' }), 100)).changed, true)
+  // 色を送らないフックに戻したら、色を消す
+  assert.equal((await applyEvent(db, event('a', 'prompt', 4), 100)).changed, true)
+  assert.deepEqual(db.query('SELECT machine_color FROM sessions'), [{ machine_color: null }])
 })
 
 test('遅れて届いた古い出来事は反映しない', async () => {
