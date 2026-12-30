@@ -20,7 +20,27 @@ data class UsageAccountRow(
     val windows: List<UsageWindowRow>,
     /** 数字をそのまま信じてはいけないときの一言。集めたマシンが言ってきた事情か、数字の古さ */
     val caution: String? = null,
+    /** 契約のエージェント（`claude`、`codex`、`agy`）。ロゴを決める。分からなければ null */
+    val agent: String? = null,
+    /** ロゴに添える名前。ロゴだけで契約が分かるときは null */
+    val label: String? = null,
 )
+
+/** 契約の名前の始まりと、エージェントの対応。`claude-work` のように、名前の後ろに区別が付くことがある */
+private val USAGE_AGENTS = listOf("claude" to "claude", "codex" to "codex", "antigravity" to "agy")
+
+/** 契約の名前から、エージェントを決める。知らない名前は null */
+fun usageAgent(name: String): String? =
+    USAGE_AGENTS.firstOrNull { (prefix, _) -> name == prefix || name.startsWith("$prefix-") }?.second
+
+/** ロゴに添える名前。エージェントの名前そのものなら出さず、区別が付いていればそれだけを出す。知らない契約は、名前をそのまま出す */
+fun usageLabel(name: String): String? {
+    val prefix = USAGE_AGENTS.firstOrNull { (prefix, _) -> name == prefix || name.startsWith("$prefix-") }?.first ?: return name.uppercase()
+    return name.removePrefix(prefix).removePrefix("-").ifEmpty { null }
+}
+
+/** 横に並べる契約の数。これを超えたら、次の段に並べる */
+const val USAGE_COLUMNS = 3
 
 /** 数字がこれより古ければ、古さを出す。集めるマシンが止まっていても、最新の数字に見えないようにする */
 const val USAGE_STALE_AFTER_MS = 30 * 60_000L
@@ -74,18 +94,6 @@ fun formatRemaining(ms: Long): String {
     }
 }
 
-/** ゲージの升のうち、塗る数。少しでも使っていれば 1 升は塗る */
-fun gaugeFilled(percent: Int, cells: Int): Int =
-    (percent * cells / 100.0).roundToInt().coerceIn(if (percent > 0) 1 else 0, cells)
-
-/** ウィジェットの幅に入る、ゲージの升の数 */
-fun gaugeCells(widthDp: Float): Int = ((widthDp - GAUGE_RESERVED_DP) / GAUGE_CELL_DP).toInt().coerceIn(8, 40)
-
-/** 左右の余白（24dp）、ゲージと割合の間（6dp）、右端の割合（11sp の等幅 4 文字）に取っておく幅 */
-private const val GAUGE_RESERVED_DP = 62f
-/** 9sp の升 1 つの幅。升の文字は等幅フォントに無く、代わりのフォントの全角に近い幅で描かれる（実機で 8.9dp） */
-private const val GAUGE_CELL_DP = 9f
-
 fun usageLevel(used: Double): UsageLevel = when {
     used >= 90 -> UsageLevel.Critical
     used >= 70 -> UsageLevel.High
@@ -108,6 +116,8 @@ fun forecast(window: UsageWindow, now: Long): Int? {
 fun buildUsageRows(res: UsageResponse): List<UsageAccountRow> = res.accounts.map { account ->
     UsageAccountRow(
         title = account.name.uppercase(),
+        agent = usageAgent(account.name),
+        label = usageLabel(account.name),
         plan = account.plan?.takeIf { it.isNotBlank() },
         caution = usageCaution(account.notice, account.updatedAt, res.now),
         windows = account.windows.map { w ->

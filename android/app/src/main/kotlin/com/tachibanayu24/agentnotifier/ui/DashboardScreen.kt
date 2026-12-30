@@ -3,7 +3,6 @@ package com.tachibanayu24.agentnotifier.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
@@ -33,8 +31,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -56,6 +56,7 @@ import com.tachibanayu24.agentnotifier.widget.Panel
 import com.tachibanayu24.agentnotifier.widget.Purple
 import com.tachibanayu24.agentnotifier.widget.Red
 import com.tachibanayu24.agentnotifier.widget.Rule
+import com.tachibanayu24.agentnotifier.widget.USAGE_COLUMNS
 import com.tachibanayu24.agentnotifier.widget.UsageAccountRow
 import com.tachibanayu24.agentnotifier.widget.UsageLevel
 import com.tachibanayu24.agentnotifier.widget.UsageWindowRow
@@ -70,7 +71,7 @@ import com.tachibanayu24.agentnotifier.widget.machineLabel
 import com.tachibanayu24.agentnotifier.widget.stateLabel
 import com.tachibanayu24.agentnotifier.widget.summarize
 
-// ウィジェットと同じ内容を、同じ配色と文言で出す。行の組み立て（WidgetRow、UsageAccountRow）は共有する
+// ウィジェットと同じ内容を、同じ配色と文言で出す。端末の画面のように、罫線の枠と、角のないラベルで組む。行の組み立て（WidgetRow、UsageAccountRow）は共有する
 
 private fun mono(color: Color, size: Int, bold: Boolean = false) = TextStyle(
     color = color,
@@ -98,51 +99,76 @@ fun DashboardScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            TopBar(dashboard.lastSyncMs, onOpenSettings)
+            TopBar(dashboard.lastSyncMs, onRefresh, onOpenSettings)
             dashboard.error?.let { Text(text = "取得に失敗しました（$it）", style = mono(Red, 12)) }
-            SessionsPanel(dashboard.sessions)
+            // 利用枠を上に置く。セッションが多くても、スクロールせずに見える
             UsagePanel(dashboard.usage)
+            SessionsPanel(dashboard.sessions)
             Spacer(Modifier.height(8.dp))
         }
     }
 }
 
 @Composable
-private fun TopBar(lastSyncMs: Long, onOpenSettings: () -> Unit) {
+private fun TopBar(lastSyncMs: Long, onRefresh: () -> Unit, onOpenSettings: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Icon(painterResource(R.drawable.ic_agent), contentDescription = null, tint = Orange, modifier = Modifier.size(26.dp))
+        Icon(painterResource(R.drawable.ic_agent), contentDescription = null, tint = Orange, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(10.dp))
-        Text(text = "agent-notifier", style = mono(Ink, 18, bold = true), modifier = Modifier.weight(1f))
-        Text(text = formatSyncTime(lastSyncMs), style = mono(Muted, 12))
+        Text(text = "agent-notifier", style = mono(Ink, 16, bold = true), modifier = Modifier.weight(1f))
+        // 時刻をタップすると、すぐに取り直す
+        Text(
+            text = "sync ${formatSyncTime(lastSyncMs)}",
+            style = mono(Muted, 12),
+            modifier = Modifier.clickable(onClickLabel = "更新", onClick = onRefresh).padding(horizontal = 6.dp, vertical = 10.dp),
+        )
         IconButton(onClick = onOpenSettings) {
             Icon(Icons.Filled.Settings, contentDescription = "設定", tint = Muted)
         }
     }
 }
 
+private val PanelHeaderHeight = 18.dp
+
+/**
+ * 端末の画面の枠のような、罫線の枠。見出しは、上の罫線の途中に置く。
+ * 画面の地がグラデーションなので、見出しの後ろを塗って罫線を隠すことはせず、罫線を見出しの左右に分けて描く
+ */
 @Composable
-private fun PanelBox(header: @Composable RowScope.() -> Unit, body: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
+private fun PanelBox(title: String, right: (@Composable RowScope.() -> Unit)? = null, body: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(Panel)
-            .border(1.dp, Frame, shape),
+            .drawBehind {
+                // 左、右、下の罫線。上の罫線は、見出しの行の中で描く
+                val top = PanelHeaderHeight.toPx() / 2
+                val stroke = 1.dp.toPx()
+                drawLine(Frame, Offset(stroke / 2, top), Offset(stroke / 2, size.height), stroke)
+                drawLine(Frame, Offset(size.width - stroke / 2, top), Offset(size.width - stroke / 2, size.height), stroke)
+                drawLine(Frame, Offset(0f, size.height - stroke / 2), Offset(size.width, size.height - stroke / 2), stroke)
+            },
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        ) { header() }
-        Line()
-        body()
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(PanelHeaderHeight)) {
+            Edge(Modifier.width(10.dp))
+            Text(text = title, style = mono(Muted, 11, bold = true), modifier = Modifier.padding(horizontal = 6.dp))
+            Edge(Modifier.weight(1f))
+            if (right != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    content = right,
+                )
+                Edge(Modifier.width(10.dp))
+            }
+        }
+        Column(modifier = Modifier.fillMaxWidth().padding(start = 1.dp, end = 1.dp, top = 4.dp, bottom = 8.dp)) { body() }
     }
 }
 
+/** 上の罫線の一部 */
 @Composable
-private fun Line() {
-    Box(Modifier.fillMaxWidth().height(1.dp).background(Rule))
+private fun Edge(modifier: Modifier) {
+    Box(modifier.height(1.dp).background(Frame))
 }
 
 @Composable
@@ -162,8 +188,8 @@ private fun colorOf(state: SessionState) = when (state) {
 private fun SessionsPanel(rows: List<WidgetRow>) {
     val summary = summarize(rows)
     PanelBox(
-        header = {
-            Text(text = "SESSIONS", style = mono(Muted, 12, bold = true), modifier = Modifier.weight(1f))
+        title = "SESSIONS",
+        right = {
             Count(summary.waiting, "WAIT", WaitingColor)
             Count(summary.working, "RUN", WorkingColor)
             Count(summary.idle, "IDLE", IdleColor)
@@ -177,12 +203,12 @@ private fun SessionsPanel(rows: List<WidgetRow>) {
 private fun Count(count: Int, label: String, color: Color) {
     if (count == 0) return
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text = "$count", style = mono(color, 14, bold = true))
+        Text(text = "%02d".format(count), style = mono(color, 11, bold = true))
         Text(text = label, style = mono(Muted, 11))
     }
 }
 
-/** 1 行。左端の帯と札の色が状態を表す。確認待ちの行だけ、地の色も変える。タップでセッションを開く */
+/** 1 行。先頭のラベルの色が状態を表す。確認待ちの行だけ、地の色も変える。タップでセッションを開く */
 @Composable
 private fun SessionRow(row: WidgetRow) {
     val context = LocalContext.current
@@ -195,72 +221,89 @@ private fun SessionRow(row: WidgetRow) {
     } ?: Modifier
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .background(if (waiting) WaitingTint else Panel)
-            .then(open),
+            .background(if (waiting) WaitingTint else Color.Transparent)
+            .then(open)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
     ) {
-        Box(Modifier.width(4.dp).fillMaxHeight().background(color))
-        Spacer(Modifier.width(10.dp))
-        Text(text = stateLabel(row.state), style = mono(color, 12, bold = true))
-        Spacer(Modifier.width(10.dp))
+        Label(stateLabel(row.state), color, Panel)
+        row.machine?.let { Label(machineLabel(it), machineColorOf(row), machineInkOf(row)) }
         agentMark(row.agent)?.let {
-            Icon(painterResource(it.icon), contentDescription = it.label, tint = it.iconTint ?: Color.Unspecified, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+            Icon(painterResource(it.icon), contentDescription = it.label, tint = it.iconTint ?: Color.Unspecified, modifier = Modifier.size(16.dp))
         }
-        Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.machine?.let { MachineLabel(machineLabel(it), machineColorOf(row), machineInkOf(row)) }
-                Text(
-                    text = row.title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = mono(if (row.state == SessionState.Idle) Muted else Ink, 15, bold = true),
-                )
-            }
-            row.name?.let { Text(text = it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono(Muted, 12)) }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = row.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = mono(if (row.state == SessionState.Idle) Muted else Ink, 14, bold = true),
+            )
+            row.name?.let { Text(text = it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono(Muted, 11)) }
         }
-        Spacer(Modifier.width(10.dp))
         Text(text = row.elapsed, style = mono(if (waiting) color else Muted, 13))
-        Spacer(Modifier.width(14.dp))
     }
-    Line()
 }
 
-/** マシンの名前のラベル。地の色がマシンを表す */
+/** 端末の反転表示のような、角のないラベル。状態と、マシンの名前に使う */
 @Composable
-private fun MachineLabel(name: String, color: Color, ink: Color) {
-    Text(
-        text = name,
-        maxLines = 1,
-        style = mono(ink, 11, bold = true),
-        modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(color).padding(horizontal = 5.dp, vertical = 1.dp),
-    )
+private fun Label(text: String, color: Color, ink: Color) {
+    Text(text = text, maxLines = 1, style = mono(ink, 11, bold = true), modifier = Modifier.background(color).padding(horizontal = 4.dp))
 }
 
 @Composable
 private fun UsagePanel(accounts: List<UsageAccountRow>) {
-    PanelBox(header = { Text(text = "USAGE", style = mono(Muted, 12, bold = true)) }) {
-        if (accounts.isEmpty()) Empty("\$ no usage") else accounts.forEach { AccountBlock(it) }
+    PanelBox(title = "USAGE") {
+        if (accounts.isEmpty()) {
+            Empty("\$ no usage")
+        } else {
+            // 契約を横に並べる。列のあいだは、破線で区切る
+            accounts.chunked(USAGE_COLUMNS).forEach { row ->
+                Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 4.dp, vertical = 4.dp)) {
+                    row.forEachIndexed { i, account ->
+                        if (i > 0) DashedRule()
+                        AccountCell(account, Modifier.weight(1f))
+                    }
+                    // 端数の段でも、列の幅をそろえる
+                    repeat(USAGE_COLUMNS - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
     }
 }
 
-/** 契約 1 つ分。名前とプランの下に、枠を並べる */
+/** 列のあいだの、縦の破線 */
 @Composable
-private fun AccountBlock(account: UsageAccountRow) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(text = account.title, style = mono(Ink, 14, bold = true))
-            account.plan?.let { Text(text = it, style = mono(Purple, 12)) }
-            account.caution?.let { Text(text = "⚠ $it", maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono(WaitingColor, 11)) }
+private fun DashedRule() {
+    Box(
+        Modifier.width(1.dp).fillMaxHeight().drawBehind {
+            drawLine(Rule, Offset(0f, 0f), Offset(0f, size.height), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())))
+        },
+    )
+}
+
+/** 契約 1 つ分の列。ロゴとプランの下に、枠を並べる */
+@Composable
+private fun AccountCell(account: UsageAccountRow, modifier: Modifier) {
+    Column(modifier = modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            agentMark(account.agent)?.let {
+                Icon(painterResource(it.icon), contentDescription = it.label, tint = it.iconTint ?: Color.Unspecified, modifier = Modifier.size(16.dp))
+            }
+            Text(
+                text = listOfNotNull(account.label, account.plan).joinToString(" "),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = mono(Purple, 11),
+            )
         }
+        account.caution?.let { Text(text = "⚠ $it", maxLines = 1, overflow = TextOverflow.Ellipsis, style = mono(WaitingColor, 10)) }
         account.windows.forEach { WindowBlock(it) }
     }
-    Line()
 }
 
-/** 枠 1 つ分。1 行目に名前、残り時間、見込み、割合。2 行目にゲージ */
+/** 枠 1 つ分。名前と残り時間、割合と見込み、ゲージの順 */
 @Composable
 private fun WindowBlock(window: UsageWindowRow) {
     val color = when (window.level) {
@@ -268,16 +311,16 @@ private fun WindowBlock(window: UsageWindowRow) {
         UsageLevel.High -> WaitingColor
         UsageLevel.Critical -> Red
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(text = window.label, style = mono(Muted, 12, bold = true))
-            window.remaining?.let { Text(text = it, style = mono(IdleColor, 11)) }
-            Spacer(Modifier.weight(1f))
-            window.forecast?.let { Text(text = "→ $it%", style = mono(Red, 11)) }
-            Text(text = "${window.percent}%", style = mono(color, 14, bold = true))
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(text = window.label, maxLines = 1, style = mono(Muted, 10))
+            window.remaining?.let { Text(text = it, maxLines = 1, style = mono(IdleColor, 10)) }
         }
-        val shape = RoundedCornerShape(3.dp)
-        Box(Modifier.fillMaxWidth().height(6.dp).clip(shape).background(Rule)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(text = "${window.percent}%", style = mono(color, 16, bold = true))
+            window.forecast?.let { Text(text = "→$it%", maxLines = 1, style = mono(Red, 10)) }
+        }
+        Box(Modifier.fillMaxWidth().height(2.dp).background(Rule)) {
             Box(Modifier.fillMaxWidth(window.percent.coerceIn(0, 100) / 100f).fillMaxHeight().background(color))
         }
     }
