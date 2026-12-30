@@ -7,6 +7,20 @@ import org.junit.Test
 
 class FcmEventTest {
     @Test
+    fun ignoresOlderWaitAndResumeWithinTheSameMillisecond() {
+        val common = mapOf("session_id" to "s1", "at" to "100")
+        fun wait(seq: String) = FcmEvent.parse(common + mapOf("type" to "notify", "kind" to "wait", "event_id" to "w$seq", "seq" to seq))!!
+        val resume = FcmEvent.parse(common + mapOf("type" to "sync", "state" to "working", "event_id" to "r", "seq" to "10"))!!
+        val answered = rememberEventTime(emptyMap(), resume)
+        val last = LastEvent.parse(answered.getValue("s1").toText())
+        assertEquals(emptyList<NotificationAction>(), planNotifications(wait("9"), last))
+        assertEquals(1, planNotifications(wait("11"), last).size)
+        val waiting = rememberEventTime(answered, wait("11"))
+        assertEquals(emptyList<NotificationAction>(), planNotifications(resume, waiting["s1"]))
+        assertEquals(waiting, rememberEventTime(waiting, resume))
+    }
+
+    @Test
     fun parsesNotify() {
         val event = FcmEvent.parse(
             mapOf(

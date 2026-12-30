@@ -18,14 +18,16 @@ export interface Message {
 interface Origin {
   id: string
   at: number
+  seq?: number
 }
 
 /** 通知として出させる data */
-export const notifyData = (notification: Notification, { id, at }: Origin): Record<string, string> => ({
+export const notifyData = (notification: Notification, { id, at, seq }: Origin): Record<string, string> => ({
   type: 'notify',
   ...notification,
   at: String(at),
   event_id: id,
+  ...(seq ? { seq: String(seq) } : {}),
 })
 
 /**
@@ -35,12 +37,13 @@ export const notifyData = (notification: Notification, { id, at }: Origin): Reco
 export const refreshData = (sessionId: string): Record<string, string> => ({ type: 'sync', session_id: sessionId, state: 'unchanged' })
 
 /** セッションの状態を伝える data */
-export const syncData = (sessionId: string, state: State | 'ended', { id, at }: Origin): Record<string, string> => ({
+export const syncData = (sessionId: string, state: State | 'ended', { id, at, seq }: Origin): Record<string, string> => ({
   type: 'sync',
   session_id: sessionId,
   state,
   at: String(at),
   event_id: id,
+  ...(seq ? { seq: String(seq) } : {}),
 })
 
 /** 通知は、寝ている端末も起こす優先度で送る */

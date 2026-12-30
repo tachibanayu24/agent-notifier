@@ -305,3 +305,39 @@ test('時刻を送らない出来事は、届いた時刻で反映する', async
   assert.equal((await applyEvent(db, event('a', 'stop', 0, { at: null }), 200)).applied, true)
   assert.deepEqual(states(db), { a: 'idle' })
 })
+
+test('新しい一覧で生きていたセッションを、遅れて届いた古い一覧で消さない', async () => {
+  const db = database()
+  await applyEvent(db, event('x', 'wait', 100), 100)
+  await applyEvent(db, event('old', 'wait', 100, { agent: null }), 100)
+  await applyEvent(db, event('c', 'wait', 100, { agent: 'codex' }), 100)
+  await applyEvent(db, event('m', 'wait', 100, { machine: 'mini' }), 100)
+  await applyEvent(db, event('a', 'prompt', 300, { alive: { claude: ['x', 'old', 'a'] } }), 300)
+  const late = await applyEvent(db, event('b', 'prompt', 200, { alive: { claude: [], codex: [] } }), 400)
+  assert.deepEqual(late.ended, ['c'])
+  assert.deepEqual(late.others.map((p) => p.session_id), ['c'])
+  assert.equal(states(db).x, 'waiting')
+  assert.equal(states(db).old, 'waiting')
+  assert.deepEqual((await applyEvent(db, event('n', 'prompt', 200, { machine: 'mini', alive: { claude: [] } }), 500)).ended, ['m'])
+  assert.ok((await applyEvent(db, event('a', 'prompt', 400, { alive: { claude: ['a'] } }), 600)).ended.includes('x'))
+})
+
+test('同じミリ秒の終了と再開にも順序を残し、後の待ちだけを反映する', async () => {
+  for (const name of ['end', 'resume'] as const) {
+    const db = database()
+    await applyEvent(db, event('s', name, 100, { id: 'b', seq: 2 }), 100)
+    assert.equal((await applyEvent(db, event('s', 'wait', 100, { id: 'a', seq: 1 }), 100)).applied, false)
+    assert.equal((await applyEvent(db, event('s', 'wait', 100, { id: 'c', seq: 3 }), 100)).applied, true)
+    assert.equal((await applyEvent(db, event('s', 'end', 100, { id: 'old', seq: 1 }), 100)).applied, false)
+    assert.deepEqual(states(db), { s: 'waiting' })
+  }
+})
+
+test('生存一覧の新しさは、出来事が起きた時刻ではなく、一覧を取った時刻で比べる', async () => {
+  const db = database()
+  await applyEvent(db, event('x', 'wait', 100), 100)
+  await applyEvent(db, event('a', 'prompt', 150, { alive: { claude: ['x'] }, alive_at: 300 }), 300)
+  const late = await applyEvent(db, event('b', 'prompt', 200, { alive: { claude: [] }, alive_at: 250 }), 400)
+  assert.deepEqual(late.ended, [])
+  assert.equal(states(db).x, 'waiting')
+})

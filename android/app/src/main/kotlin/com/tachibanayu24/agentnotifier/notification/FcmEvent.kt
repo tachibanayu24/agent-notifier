@@ -16,6 +16,9 @@ sealed interface FcmEvent {
     /** もとになった出来事の ID。同じ出来事の再配信を見分ける。セッションの知らせでなければ null */
     val eventId: String?
 
+    /** 同じミリ秒に起きた出来事の順序。古いフックでは 0 */
+    val seq: Long
+
     data class Notify(
         val kind: NotifyKind,
         val title: String,
@@ -28,6 +31,7 @@ sealed interface FcmEvent {
         override val at: Long? = null,
         override val ended: List<String> = emptyList(),
         override val eventId: String? = null,
+        override val seq: Long = 0,
     ) : FcmEvent
 
     data class Sync(
@@ -37,12 +41,14 @@ sealed interface FcmEvent {
         override val at: Long? = null,
         override val ended: List<String> = emptyList(),
         override val eventId: String? = null,
+        override val seq: Long = 0,
     ) : FcmEvent
 
     companion object {
         fun parse(data: Map<String, String>): FcmEvent? {
             val sessionId = data["session_id"].orEmpty()
             val at = data["at"]?.toLongOrNull()
+            val seq = data["seq"]?.toLongOrNull() ?: 0L
             val ended = data["ended"].orEmpty().split(',').filter { it.isNotBlank() }
             val eventId = data["event_id"]?.takeIf { it.isNotBlank() }
             return when (data["type"]) {
@@ -58,9 +64,10 @@ sealed interface FcmEvent {
                         at = at,
                         ended = ended,
                         eventId = eventId,
+                        seq = seq,
                     )
                 }
-                "sync" -> Sync(sessionId = sessionId, state = data["state"].orEmpty(), at = at, ended = ended, eventId = eventId)
+                "sync" -> Sync(sessionId = sessionId, state = data["state"].orEmpty(), at = at, ended = ended, eventId = eventId, seq = seq)
                 else -> null
             }
         }
@@ -154,7 +161,7 @@ fun planNotifications(event: FcmEvent, last: LastEvent? = null): List<Notificati
     return buildList {
         // 確認待ちのまま落ちたセッションの通知を残さない
         addAll(event.ended.filter { it != sessionId }.map { cancelWait(it, at) })
-        if (last?.covers(at, event.eventId) == true) return@buildList
+        if (last?.covers(at, event.eventId, event.seq) == true) return@buildList
         when (event) {
             is FcmEvent.Notify -> {
                 // 完了したら、同じセッションの待機は用済み。呼び出しは、本人が見るまで残す

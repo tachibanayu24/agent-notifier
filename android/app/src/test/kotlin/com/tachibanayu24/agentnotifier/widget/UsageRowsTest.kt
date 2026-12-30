@@ -87,6 +87,17 @@ class UsageRowsTest {
     }
 
     @Test
+    fun resetWindowNoLongerShowsThePreviousUsage() {
+        for (reset in listOf(now - 1, now)) {
+            val w = rows(UsageWindow("5h", null, 95.0, reset)).single().windows.single()
+            assertEquals(UsageWindowRow("5h", 0, UsageLevel.Normal, "reset", null), w)
+        }
+        val active = rows(UsageWindow("5h", null, 95.0, now + 1)).single().windows.single()
+        assertEquals(UsageLevel.Critical, active.level)
+        assertEquals(95, active.percent)
+    }
+
+    @Test
     fun unknownResetHasNoRemainingNorForecast() {
         val w = rows(UsageWindow("7d", null, 50.0, null)).single().windows.single()
         assertNull(w.remaining)

@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
 import { afterAnswer, afterTurn } from './decide.mjs'
-import { MESSAGE_LIMIT, RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, readWaiting, setDeadline, stamp, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
+import { MESSAGE_LIMIT, RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, readWaiting, sequence, setDeadline, stamp, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
 import { lastTurn, recordTurn } from './turns.mjs'
 
 const home = process.env.HOME || homedir()
@@ -71,6 +71,7 @@ async function post(url, secret, body, timeouts, deadline) {
 async function main() {
   // フックが始まった時刻。出来事の時刻は、目印を変えたあとに取り直す
   const at = Date.now()
+  const startedSeq = sequence()
   const agent = AGENTS[process.argv[2] ?? 'claude']
   if (!agent) return
   const raw = agent.notified && process.argv.length > 3 ? agent.notified(JSON.parse(process.argv[3]), where) : await readStdin()
@@ -94,7 +95,7 @@ async function main() {
   let message = event === 'wait' || event === 'request' ? agent.messageFor(input, event) : null
   // 確認待ちの目印は、設定やプロセスを調べる前に書く。並んで動く、ほかの待ちの答えのフックが、この待ちを見落とさないように
   let added = null
-  let addedAt = 0
+  let addedAt = null
   if (event === 'wait' || event === 'request') {
     // 許可を求めた時点で書いてある待ちの通知なら、その目印を、いま知らせたものにする（同じ許可の通知がまた届いたときも）。
     // 書き直せなかったら、ほかの通知のフックが先に書き直したか、答えが先に出た。ほかの待ちの通知かもしれないので、選び直す
@@ -128,7 +129,7 @@ async function main() {
     const outlives = Boolean(agent.subagentsOutliveTurn) && actorOf(input) !== '' && last.event === 'stop'
     if (last.at > at && STOPPED.includes(last.event) && !outlives) return cancel()
     // 答えが先に出ていたら、外したフックが、そのあとの状態を送っている
-    next = existsSync(added) ? { event, at: addedAt, message } : null
+    next = existsSync(added) ? { event, ...addedAt, message } : null
   } else if (event === 'resume') {
     const taken = takeWaiting(marker, waiting, input, agent.answeredBy ?? answered)
     const now = stamp()
@@ -137,7 +138,7 @@ async function main() {
     // 本体が止まってもサブエージェントの待ちが続くエージェントでは、答えが出てから待機に戻す
     const outlived = Boolean(agent.subagentsOutliveTurn) && last.event !== 'end'
     const decided = afterAnswer({ taken, left: readWaiting(marker) ?? [], idle: stopped && outlived, ended: stopped && !outlived && last.at > at })
-    next = decided && { message, ...decided, at: now }
+    next = decided && { message, ...decided, ...now }
   } else {
     // 本人の次の入力まで続く確認待ち（答えを待たずに終わる質問）と、サブエージェントの確認待ちがあるあいだは、
     // 本体の手番が始まっても終わっても、確認待ちのままにする（手番の終わりを送ると、端末が確認待ちの通知を消す）
@@ -154,7 +155,8 @@ async function main() {
     else if (goesOn) clearWaitingExcept(marker, waiting, keeps)
     else clearWaiting(marker)
     const now = stamp()
-    next = afterTurn({ event, before: waiting ?? [], left: readWaiting(marker) ?? [], keeps, startedAt, now, superseded: lastTurn(turns).at > startedAt, message })
+    next = afterTurn({ event, before: waiting ?? [], left: readWaiting(marker) ?? [], keeps, startedAt, now: now.at, superseded: lastTurn(turns).at > startedAt, message })
+    if (next) next.seq = next.at === now.at ? now.seq : startedSeq
   }
   if (!next) return
 
@@ -162,10 +164,12 @@ async function main() {
     agent,
     id: randomUUID(),
     at: next.at,
+    seq: next.seq,
     env: process.env,
     config,
     name: session.name,
     workspace: hurried || session.detached ? null : workspaceTitle(process.env),
+    aliveAt: Date.now(),
     alive: aliveSessionIds(where),
     message: next.message,
     // 確認待ちから待機に戻すだけのときは、完了を通知しない

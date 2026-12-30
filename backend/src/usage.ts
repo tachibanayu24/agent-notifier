@@ -1,5 +1,6 @@
 // 契約ごとの利用枠。PC が集めたものを受け取り、ウィジェットへそのまま渡す。残りが少なくなったら通知に直す。副作用を持たない。
 
+import type { PendingAlert } from './delivery.ts'
 import { span, type Notification } from './notification.ts'
 
 export interface UsageWindow {
@@ -77,7 +78,7 @@ export const ALERT_AT = [90, 100]
 const SAME_WINDOW_MS = 10 * 60_000
 
 /** 枠ごとの、通知済みのしきい値。同じ枠で通知を繰り返さないために持つ */
-export type Alerted = Record<string, { level: number; resets_at: number | null }>
+export type Alerted = Record<string, { level: number; resets_at: number | null; unsent?: PendingAlert }>
 
 const windowKey = (account: string, w: UsageWindow) => [account, w.label, w.scope].filter(Boolean).join(':')
 
