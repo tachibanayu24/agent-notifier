@@ -136,8 +136,13 @@ fun buildUsageRows(res: UsageResponse): List<UsageAccountRow> = res.accounts.map
         plan = account.plan?.takeIf { it.isNotBlank() },
         caution = usageCaution(account.notice, account.updatedAt, res.now),
         windows = account.windows.map { w ->
+            val label = listOfNotNull(w.label, w.scope?.takeIf { it.isNotBlank() }).joinToString(" ")
+            // 次の枠の数字が届くまで、前の枠の使用率と見込みを出さない
+            if (w.resetsAt != null && w.resetsAt <= res.now) {
+                return@map UsageWindowRow(label, 0, UsageLevel.Normal, "reset", null)
+            }
             UsageWindowRow(
-                label = listOfNotNull(w.label, w.scope?.takeIf { it.isNotBlank() }).joinToString(" "),
+                label = label,
                 percent = w.used.roundToInt(),
                 level = usageLevel(w.used),
                 remaining = w.resetsAt?.let { formatRemaining(it - res.now) },

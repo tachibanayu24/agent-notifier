@@ -8,7 +8,7 @@ export interface MachineRow {
   seen_at: number
   /** 途絶えを最後に通知した時刻（ミリ秒）。ハートビートが届いているあいだは null */
   alerted_at: number | null
-  /** 1 台にも送れなかった復帰の通知（JSON）。無ければ null */
+  /** 送れたと分かっていない途絶えか復帰の通知（JSON）。無ければ null */
   unsent: string | null
 }
 

@@ -176,7 +176,8 @@ test('途絶えを通知したマシンのハートビートが戻ったら、1 
 const silence = (backend: ReturnType<typeof start>, ms: number) => backend.db.query('UPDATE heartbeats SET seen_at = ?', Date.now() - ms)
 const beat = (backend: ReturnType<typeof start>) => backend.post('/v1/heartbeat', { machine: 'mini' })
 
-test('復帰は、1 台にも送れなければ、次のハートビートで送り直す', async (t) => {
+test('復帰は、全端末で一時的に失敗したら、待ち時間が過ぎたあとのハートビートで送り直す', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const backend = start(t)
   await beat(backend)
   silence(backend, 3 * 60 * MIN)
@@ -184,7 +185,11 @@ test('復帰は、1 台にも送れなければ、次のハートビートで送
   backend.fcm = () => failure(503)
   assert.equal((await beat(backend)).body.recovered, true)
   assert.equal((await beat(backend)).body.recovered, false)
+  assert.equal(backend.sent.length, 2)
+  t.mock.timers.tick(10_000)
+  await beat(backend)
   backend.fcm = ok
+  t.mock.timers.tick(10_000)
   await beat(backend)
   await beat(backend)
   const [down, ...ups] = backend.sent.map((m) => m.data)
@@ -211,18 +216,20 @@ test('復帰を送れないまま、もう一度途絶えたら、復帰は送�
 })
 
 test('2 回目の途絶えも送れずに復帰したら、端末に残っている途絶えを消すために、前の復帰を送る', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const backend = start(t)
   await beat(backend)
   silence(backend, 20 * MIN)
   await backend.cron()
   backend.fcm = () => failure(503)
   await beat(backend)
-  silence(backend, 20 * MIN)
+  const firstUp = backend.sent.at(-1)?.data
+  t.mock.timers.tick(20 * MIN)
   await backend.cron()
   backend.fcm = ok
   const before = backend.sent.length
   await beat(backend)
-  assert.deepEqual(backend.sent.slice(before).map((m) => m.data.title), ['[UP] mini'])
+  assert.deepEqual(backend.sent.slice(before).map((m) => m.data), [firstUp])
 })
 
 test('見回りが重なっても、途絶えを 2 回通知しない', async (t) => {

@@ -374,6 +374,9 @@ test('確認待ちのあとのツールの実行だけが、再開として届�
   await runHook(post, tmp)
   await runHook(post, tmp)
   assert.deepEqual(received.map((r) => r.body.event), ['wait', 'resume'])
+  assert.ok(received[0].body.alive_at >= received[0].body.at)
+  assert.ok(Number.isSafeInteger(received[0].body.seq))
+  assert.ok(received[0].body.seq < received[1].body.seq)
   assert.equal(existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')), false)
 })
 

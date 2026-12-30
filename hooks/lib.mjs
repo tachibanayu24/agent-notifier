@@ -223,14 +223,18 @@ export function replaceFile(path, text) {
   renameSync(draft, path)
 }
 
+// 同じマシンのフックどうしで比べられる単調時計。長く稼働するマシンでも整数の精度を保つため、100 ナノ秒単位にする
+export const sequence = () => Number(process.hrtime.bigint() / 100n)
+
 /**
  * 目印を変えたあとに、その出来事の時刻を取る。返したあとに読んだ目印には、この時刻までにほかのフックが変えたものが、
  * すべて入っている（同じミリ秒のうちに変えたものを見落とさないように、次のミリ秒まで待つ）
  */
 export function stamp() {
   const at = Date.now()
+  const seq = sequence()
   while (Date.now() === at);
-  return at
+  return { at, seq }
 }
 
 /** 足したばかりの確認待ち（addWaiting が返したファイル）を取り消す。 */
@@ -636,7 +640,7 @@ export function buildCall(message, { agent, env, config, cwd, workspace }) {
  * `seconds` は手番にかかった秒数で、手番の終わりにだけ使う。
  * `alive` は、エージェントごとの、生きているセッションの ID。
  */
-export function buildEvent(event, input, { agent, id, at, env, config, name, workspace, alive, message, seconds }) {
+export function buildEvent(event, input, { agent, id, at, seq, env, config, name, workspace, alive, aliveAt, message, seconds }) {
   return {
     id,
     machine: machineName(config),
@@ -645,6 +649,7 @@ export function buildEvent(event, input, { agent, id, at, env, config, name, wor
     session_id: input.session_id,
     event,
     at,
+    ...(seq === undefined ? {} : { seq, alive_at: aliveAt }),
     cwd: input.cwd || env.PWD || '/',
     workspace,
     name: name || null,

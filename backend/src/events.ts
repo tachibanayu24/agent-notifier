@@ -18,6 +18,10 @@ export interface HookEvent {
   event: EventName
   /** 出来事がフックの側で起きた時刻（ミリ秒）。届いた順ではなく、この順で反映する。送られなければ null */
   at: number | null
+  /** 同じミリ秒に起きた出来事の順序 */
+  seq?: number
+  /** 生きているセッションの一覧を取り始めた時刻（ミリ秒） */
+  alive_at?: number
   cwd: string
   workspace: string | null
   name: string | null
@@ -112,6 +116,8 @@ export function parseEvent(body: unknown): HookEvent | null {
     session_id,
     event,
     at: typeof b.at === 'number' && Number.isFinite(b.at) && b.at > 0 ? Math.round(b.at) : null,
+    ...(typeof b.seq === 'number' && Number.isSafeInteger(b.seq) && b.seq > 0 ? { seq: b.seq } : {}),
+    ...(typeof b.alive_at === 'number' && Number.isSafeInteger(b.alive_at) && b.alive_at > 0 ? { alive_at: b.alive_at } : {}),
     cwd,
     workspace: cutText(b.workspace, LIMITS.workspace),
     name: cutText(b.name, LIMITS.name),

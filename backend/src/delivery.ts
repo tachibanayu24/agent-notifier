@@ -1,5 +1,6 @@
 // 出来事の反映と同時に D1 に書いた知らせ（sessions.ts の Pending）を、送れるまで送る。
 
+import type { Notification } from './notification.ts'
 import { messageOf } from './messages.ts'
 import { push, retrySoon, sleep, waitFor, type Delivery, type PushEnv } from './push.ts'
 import { SENDING_MS, allPending, isPending, replacePending, type Pending, type Unsent } from './sessions.ts'
@@ -12,10 +13,21 @@ const D1_RETRY_MS = 10_000
 
 const read = (pending: Pending) => JSON.parse(pending.json) as Unsent
 
-/** 送った結果を記録する。1 台にでも送れたか、時間を空けても送れない失敗なら消す。一時的な失敗なら、見回りが送り直すまで残す */
-async function record(env: PushEnv, pending: Pending, { sent, retry }: Delivery): Promise<void> {
-  const failed = sent === 0 && retry.length > 0
-  await replacePending(env.DB, pending, failed ? { ...read(pending), not_before: Date.now() + waitFor(retry) } : null)
+/** 利用枠とハートビートの通知も、処理が途中で止まったら見回りで送れるように、送る前に残す */
+export function pendingAlert(notification: Notification, now: number) {
+  return { data: { type: 'notify', ...notification }, not_before: now + SENDING_MS }
+}
+
+export type PendingAlert = Unsent & ReturnType<typeof pendingAlert>
+
+/** 送れた端末と、時間を空けても送れない端末を外し、一時的に送れなかった端末だけを残す */
+export function retryFor<T extends Unsent>(unsent: T, { retry }: Delivery, hold = 0): T | null {
+  if (retry.length === 0) return null
+  return { ...unsent, devices: retry.map((r) => r.id), not_before: Date.now() + Math.max(hold, waitFor(retry)) }
+}
+
+async function record(env: PushEnv, pending: Pending, result: Delivery): Promise<void> {
+  await replacePending(env.DB, pending, retryFor(read(pending), result))
 }
 
 /**
@@ -38,13 +50,12 @@ export async function deliver(env: PushEnv, pending: Pending, later: Later): Pro
 }
 
 async function redeliver(env: PushEnv, pending: Pending, first: Delivery): Promise<void> {
-  // 長く空けるように指定されたら、そのあいだは見回りにも送らせない
-  const wait = waitFor(first.retry)
-  const held = wait > SENDING_MS ? await replacePending(env.DB, pending, { ...read(pending), not_before: Date.now() + wait }) : pending
+  // 待つあいだに処理が打ち切られても、送れた端末には見回りで送り直さない
+  const held = await replacePending(env.DB, pending, retryFor(read(pending), first, SENDING_MS))
   if (!held) return
   // 待つあいだに次の出来事が届いたら（確認待ちに答えが出たなど）用済みになる
   const last = await retrySoon(env, messageOf(read(held).data), first, () => isPending(env.DB, held))
-  await record(env, held, last)
+  if (last !== first) await record(env, held, last)
 }
 
 /** ウィジェットに一覧を取り直させる。失われても、ウィジェットは 15 分ごとに取り直すので、D1 には残さない */
@@ -64,7 +75,7 @@ export async function deliverPending(env: PushEnv): Promise<void> {
       // 前の見回りが長引いて重なったときに、同じ知らせを 2 回送らないように、送る前に時刻を先へ動かす。
       // 前の知らせを送っているあいだに用済みになっていたら、動かせないので送らない
       const claimed = await replacePending(env.DB, pending, { ...unsent, not_before: Date.now() + SENDING_MS })
-      if (claimed) await record(env, claimed, await push(env, messageOf(unsent.data)))
+      if (claimed) await record(env, claimed, await push(env, messageOf(unsent.data), unsent.devices))
     } catch {
       // 残っているので、次の見回りで送る
       console.error('failed to deliver a pending message')

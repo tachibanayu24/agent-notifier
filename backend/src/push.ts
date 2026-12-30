@@ -10,7 +10,7 @@ export interface Delivery {
   /** 届けられた台数 */
   sent: number
   /** 一時的な失敗で送れなかった端末と、送り直すまでに空ける長さ（ミリ秒） */
-  retry: { token: string; afterMs: number }[]
+  retry: { id: string; afterMs: number }[]
 }
 
 /** 応答を返したあとに待って送り直すのは、これより短く空ければよいものだけ。Workers が処理を続けられるのは、応答のあと 30 秒まで */
@@ -18,15 +18,11 @@ const SOON_MS = 15_000
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** 登録されている全端末へ送る */
-export async function push(env: PushEnv, message: Message): Promise<Delivery> {
-  const rows = await env.DB.prepare('SELECT fcm_token FROM devices').all<{ fcm_token: string }>()
-  return pushTo(env, (rows.results ?? []).map((r) => r.fcm_token), message)
-}
-
-/** 指定した端末へ送る。FCM が無効と答えたトークンは消す */
-async function pushTo(env: PushEnv, tokens: string[], message: Message): Promise<Delivery> {
-  const results = await Promise.allSettled(tokens.map((token) => sendFcm(env, token, message)))
+/** 登録されている端末へ送る。送り直すときは、指定した端末だけに、いまのトークンで送る */
+export async function push(env: PushEnv, message: Message, ids?: string[]): Promise<Delivery> {
+  const rows = await env.DB.prepare('SELECT id, fcm_token FROM devices').all<{ id: string; fcm_token: string }>()
+  const devices = rows.results.filter((row) => !ids || ids.includes(row.id))
+  const results = await Promise.allSettled(devices.map((row) => sendFcm(env, row.fcm_token, message)))
   const invalid: string[] = []
   const delivery: Delivery = { sent: 0, retry: [] }
   for (const [i, r] of results.entries()) {
@@ -38,7 +34,7 @@ async function pushTo(env: PushEnv, tokens: string[], message: Message): Promise
       invalid.push(r.reason.token)
       continue
     }
-    if (r.reason instanceof FcmRetryableError) delivery.retry.push({ token: tokens[i]!, afterMs: r.reason.afterMs })
+    if (r.reason instanceof FcmRetryableError) delivery.retry.push({ id: devices[i]!.id, afterMs: r.reason.afterMs })
     console.error(r.reason instanceof Error ? r.reason.message : 'FCM send failed')
   }
   if (invalid.length > 0) {
@@ -60,7 +56,7 @@ export async function retrySoon(env: PushEnv, message: Message, first: Delivery,
   if (soon.length === 0) return first
   await sleep(waitFor(soon))
   if (!(await needed())) return { sent: first.sent, retry: [] }
-  const second = await pushTo(env, soon.map((r) => r.token), message)
+  const second = await push(env, message, soon.map((r) => r.id))
   return { sent: first.sent + second.sent, retry: [...first.retry.filter((r) => r.afterMs > SOON_MS), ...second.retry] }
 }
 

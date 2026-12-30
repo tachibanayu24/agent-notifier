@@ -1,13 +1,12 @@
 import { Hono } from 'hono'
 import { bearerAuth } from './auth.ts'
-import { deliver, deliverPending, refreshWidgets } from './delivery.ts'
+import { deliver, deliverPending, pendingAlert, refreshWidgets, retryFor, type PendingAlert } from './delivery.ts'
 import { CALLS, callNotification, notificationFor, orderSessions, parseEvent, parseCall } from './events.ts'
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat.ts'
-import { refreshData, syncData } from './messages.ts'
-import type { Notification } from './notification.ts'
-import { notify, type PushEnv } from './push.ts'
-import { HAS_NOTICE, applyEvent, sweep, type SessionRow } from './sessions.ts'
-import { claimAlerts, releaseUnsent } from './usage-record.ts'
+import { messageOf, refreshData, syncData } from './messages.ts'
+import { notify, push, type PushEnv } from './push.ts'
+import { HAS_NOTICE, SENDING_MS, applyEvent, sweep, type SessionRow } from './sessions.ts'
+import { claimAlerts, deliverAlerts, retryAlerts } from './usage-record.ts'
 import { parseUsage } from './usage.ts'
 
 type Bindings = PushEnv & { SHARED_SECRET: string }
@@ -103,10 +102,8 @@ app.post('/v1/usage', async (c) => {
   if (!accounts) return c.json({ error: 'invalid usage' }, 400)
   const claimed = await claimAlerts(c.env.DB, accounts, Date.now())
   if (!claimed) return c.json({ error: 'usage is being updated' }, 503)
-  const sent = await Promise.all(claimed.alerts.map((alert) => notify(c.env, alert).catch(() => 0)))
-  const unsent = claimed.alerts.filter((_, i) => sent[i] === 0)
-  await releaseUnsent(c.env.DB, claimed, unsent)
-  return c.json({ ok: true, changed: claimed.changed, notified: claimed.alerts.length - unsent.length })
+  const notified = await deliverAlerts(c.env, claimed)
+  return c.json({ ok: true, changed: claimed.changed, notified })
 })
 
 app.get('/v1/usage', async (c) => {
@@ -122,28 +119,68 @@ app.post('/v1/heartbeat', async (c) => {
   if (!machine) return c.json({ error: 'machine required' }, 400)
   const db = c.env.DB
   const now = Date.now()
-  // 前の内容の読み取りと書き込みを 1 つのトランザクションにして、同時に届いたハートビートのうち 1 つだけが通知するようにする
-  const [before] = await db.batch<MachineRow>([
-    db.prepare('SELECT machine, seen_at, alerted_at, unsent FROM heartbeats WHERE machine = ?').bind(machine),
-    db
-      .prepare(
-        `INSERT INTO heartbeats (machine, seen_at, alerted_at) VALUES (?, ?, NULL)
-         ON CONFLICT(machine) DO UPDATE SET seen_at = excluded.seen_at, alerted_at = NULL, unsent = NULL`,
-      )
-      .bind(machine, now),
-  ])
-  const row = before?.results[0]
-  const recovered = row !== undefined && row.alerted_at !== null
-  const up = recovered ? upNotification(row, now) : row?.unsent ? (JSON.parse(row.unsent) as Notification) : null
-  if (up && (await notify(c.env, up).catch(() => 0)) === 0) {
-    // 次のハートビートで送り直す。送れないと、端末に途絶えの通知が残り続ける。もう途絶えを通知していたら、用済み
-    await db
-      .prepare('UPDATE heartbeats SET unsent = ?1 WHERE machine = ?2 AND alerted_at IS NULL')
-      .bind(JSON.stringify(up), machine)
-      .run()
+  // 復帰の通知には、途絶える前の時刻が要る。読んだ行が変わっていないときだけ、復帰と通知を一緒に書く
+  for (let i = 0; i < 5; i++) {
+    const row = await db.prepare('SELECT machine, seen_at, alerted_at, unsent FROM heartbeats WHERE machine = ?').bind(machine).first<MachineRow>()
+    if (!row) {
+      const added = await db.prepare('INSERT INTO heartbeats (machine, seen_at) VALUES (?, ?) ON CONFLICT DO NOTHING').bind(machine, now).run()
+      if (added.meta.changes > 0) return c.json({ ok: true, recovered: false })
+      continue
+    }
+    const recovered = row.alerted_at !== null
+    const { pending } = heartbeatRetry(row)
+    const up = recovered ? pendingAlert(upNotification(row, now), now) : claimHeartbeat(pending, now)
+    const unsent = up ?? pending
+    if (!(await writeHeartbeat(db, row, now, null, unsent && JSON.stringify(unsent)))) continue
+    if (up) await deliverHeartbeat(c.env, machine, up)
+    return c.json({ ok: true, recovered })
   }
-  return c.json({ ok: true, recovered })
+  return c.json({ error: 'heartbeat is being updated' }, 503)
 })
+
+/** 途絶えが 1 台にも届かないまま復帰したら、前の復帰の再送だけが必要になる */
+type DeferredDown = { not_before: number; previous: PendingAlert | null }
+
+function heartbeatRetry(row: MachineRow) {
+  const saved = row.unsent ? JSON.parse(row.unsent) as PendingAlert | DeferredDown : null
+  if (saved && 'previous' in saved) return { downNotBefore: saved.not_before, pending: saved.previous }
+  return { downNotBefore: 0, pending: saved }
+}
+
+/** 見回りとハートビートが重なっても、片方だけが送り直す */
+function claimHeartbeat(pending: PendingAlert | null, now: number): PendingAlert | null {
+  return pending && pending.not_before <= now ? { ...pending, not_before: now + SENDING_MS } : null
+}
+
+async function writeHeartbeat(db: D1Database, row: MachineRow, seen: number, alerted: number | null, unsent: string | null): Promise<boolean> {
+  const written = await db.prepare(
+    `UPDATE heartbeats SET seen_at = ?1, alerted_at = ?2, unsent = ?3
+     WHERE machine = ?4 AND seen_at = ?5 AND alerted_at IS ?6 AND unsent IS ?7`,
+  ).bind(seen, alerted, unsent, row.machine, row.seen_at, row.alerted_at, row.unsent).run()
+  return written.meta.changes > 0
+}
+
+/** 送っているあいだに復帰したり、また途絶えたりしていれば、残した通知はもう用済み */
+async function deliverHeartbeat(env: PushEnv, machine: string, pending: PendingAlert, beforeDown?: MachineRow): Promise<void> {
+  const result = await push(env, messageOf(pending.data), pending.devices).catch(() => null)
+  if (!result) return
+  const json = JSON.stringify(pending)
+  let retry = retryFor(pending, result)
+  if (beforeDown && result.sent === 0) {
+    // 途絶えを通知済みにせず、次の見回りでも FCM の指定時刻まで待つ
+    const previous = heartbeatRetry(beforeDown).pending
+    const unsent = retry ? { not_before: retry.not_before, previous } satisfies DeferredDown : previous
+    await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1, unsent = ?2 WHERE machine = ?3 AND unsent = ?4')
+      .bind(beforeDown.alerted_at, unsent && JSON.stringify(unsent), machine, json).run()
+    return
+  }
+  if (!pending.devices && result.sent === 0) {
+    // まだ 1 台にも送れていなければ、再登録された端末も再送先に含める
+    retry = { ...pending, not_before: retry?.not_before ?? 0 }
+  }
+  await env.DB.prepare('UPDATE heartbeats SET unsent = ?1 WHERE machine = ?2 AND unsent = ?3')
+    .bind(retry && JSON.stringify(retry), machine, json).run()
+}
 
 /** 見張りから外す。マシンをやめるときに呼ぶ。呼ばなければ、途絶えとして通知が続く */
 app.delete('/v1/heartbeat/:machine', async (c) => {
@@ -155,18 +192,21 @@ app.delete('/v1/heartbeat/:machine', async (c) => {
 async function alertSilentMachines(env: Bindings): Promise<void> {
   const now = Date.now()
   const rows = await env.DB.prepare('SELECT machine, seen_at, alerted_at, unsent FROM heartbeats').all<MachineRow>()
-  for (const row of overdue(rows.results ?? [], now)) {
-    // 先に印を付ける。見てから通知するまでのあいだに、ハートビートが届くか、重なったほかの見回りが印を付けていたら、通知しない
-    const marked = await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1, unsent = NULL WHERE machine = ?2 AND seen_at = ?3 AND alerted_at IS ?4')
-      .bind(now, row.machine, row.seen_at, row.alerted_at)
-      .run()
-    if (marked.meta.changes === 0) continue
-    const sent = await notify(env, downNotification(row, now)).catch(() => 0)
-    if (sent > 0) continue
-    // 1 台にも送れなかったら印を戻して、次の見回りでもう一度通知する。印だけが残ると、1 日のあいだ気づけない
-    await env.DB.prepare('UPDATE heartbeats SET alerted_at = ?1, unsent = ?4 WHERE machine = ?2 AND alerted_at = ?3')
-      .bind(row.alerted_at, row.machine, now, row.unsent)
-      .run()
+  const silent = new Set(overdue(rows.results, now))
+  for (const row of rows.results) {
+    const retry = heartbeatRetry(row)
+    if (silent.has(row)) {
+      if (now < retry.downNotBefore) continue
+      const down = pendingAlert(downNotification(row, now), now)
+      if (await writeHeartbeat(env.DB, row, row.seen_at, now, JSON.stringify(down))) {
+        await deliverHeartbeat(env, row.machine, down, row)
+      }
+    } else {
+      const pending = claimHeartbeat(retry.pending, now)
+      if (pending && await writeHeartbeat(env.DB, row, row.seen_at, row.alerted_at, JSON.stringify(pending))) {
+        await deliverHeartbeat(env, row.machine, pending)
+      }
+    }
   }
 }
 
@@ -175,5 +215,6 @@ export default {
   scheduled: (_controller, env, ctx) => {
     ctx.waitUntil(alertSilentMachines(env))
     ctx.waitUntil(deliverPending(env))
+    ctx.waitUntil(retryAlerts(env, Date.now()))
   },
 } satisfies ExportedHandler<Bindings>

@@ -1,5 +1,6 @@
 // 契約ごとの利用枠。PC が集めたものを受け取り、ウィジェットへそのまま渡す。残りが少なくなったら通知に直す。副作用を持たない。
 
+import type { PendingAlert } from './delivery.ts'
 import { span, type Notification } from './notification.ts'
 
 export interface UsageWindow {
@@ -76,8 +77,24 @@ export const ALERT_AT = [90, 100]
 /** リセットの時刻がこれより先へ動いたら、枠がリセットされたとみなす。同じ枠でも、取り方によって数分ずれるため */
 const SAME_WINDOW_MS = 10 * 60_000
 
+type Threshold = { level: number; resets_at: number | null }
+
+/** 再送先がなくなったときに、最後に 1 台以上に届いたしきい値を残す */
+type PendingUsage = PendingAlert & { delivered?: boolean; previous?: Threshold }
+
 /** 枠ごとの、通知済みのしきい値。同じ枠で通知を繰り返さないために持つ */
-export type Alerted = Record<string, { level: number; resets_at: number | null }>
+export type Alerted = Record<string, Threshold & { unsent?: PendingUsage }>
+
+export function lastDelivered(entry: Alerted[string] | undefined): Threshold | undefined {
+  if (!entry) return
+  if (entry.unsent && !entry.unsent.delivered) return entry.unsent.previous
+  return { level: entry.level, resets_at: entry.resets_at }
+}
+
+export function usageBody({ level, resets_at }: Threshold, now: number): string {
+  const left = resets_at !== null && resets_at > now ? `リセットまで ${span(resets_at - now)}` : null
+  return [level >= 100 ? '枠を使い切りました' : null, left].filter(Boolean).join('。') || `${level}% を使いました`
+}
 
 const windowKey = (account: string, w: UsageWindow) => [account, w.label, w.scope].filter(Boolean).join(':')
 
@@ -118,11 +135,10 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
       continue
     }
     next[key] = { level, resets_at: w.resets_at }
-    const left = w.resets_at !== null && w.resets_at > now ? `リセットまで ${span(w.resets_at - now)}` : null
     alerts.push({
       kind: 'wait',
       title: `[${level}%] ${[account.name, w.label, w.scope].filter(Boolean).join(' ')}`,
-      body: [level >= 100 ? '枠を使い切りました' : null, left].filter(Boolean).join('。') || `${level}% を使いました`,
+      body: usageBody(next[key], now),
       url: '',
       session_id: `usage:${key}`,
     })
