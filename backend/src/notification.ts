@@ -15,6 +15,8 @@ export interface Notification {
   agent?: string
   /** もとになった出来事が起きた時刻（ミリ秒の数字）。端末は、同じまとまりの、これより前の通知を後から出さない。順序の無いものは省く */
   at?: string
+  seq?: string
+  event_id?: string
 }
 
 const UNITS: [number, string][] = [

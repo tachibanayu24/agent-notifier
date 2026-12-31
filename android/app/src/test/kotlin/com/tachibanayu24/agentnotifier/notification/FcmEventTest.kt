@@ -7,6 +7,16 @@ import org.junit.Test
 
 class FcmEventTest {
     @Test
+    fun helpAndSessionEventsHaveSeparateClocks() {
+        val help = FcmEvent.Notify(NotifyKind.Help, "t", "B", null, "s1", at = 30, eventId = "b")
+        val times = rememberEventTime(mapOf("s1" to LastEvent(10)), help)
+        assertEquals(10L, times["s1"]?.at)
+        assertEquals(30L, times["help:s1"]?.at)
+        assertEquals(emptyList<NotificationAction>(), planNotifications(help.copy(at = 20, eventId = "a"), times["help:s1"]))
+        assertEquals(1, planNotifications(FcmEvent.Sync("s1", "working", at = 20), times["s1"]).size)
+    }
+
+    @Test
     fun ignoresOlderWaitAndResumeWithinTheSameMillisecond() {
         val common = mapOf("session_id" to "s1", "at" to "100")
         fun wait(seq: String) = FcmEvent.parse(common + mapOf("type" to "notify", "kind" to "wait", "event_id" to "w$seq", "seq" to seq))!!

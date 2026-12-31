@@ -10,7 +10,7 @@
 import { execFileSync } from 'node:child_process'
 import { closeSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, entriesFromEnd, findAncestor, fingerprint, forget, privateDir, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, touch, trackedDir, within } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, entriesFromEnd, findAncestor, fingerprint, forget, privateDir, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, touch, trackedDir, validSessionId, within } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 const SESSION_ENV = 'CODEX_SESSION_ID'
@@ -288,7 +288,7 @@ export function remoteHostId(env) {
  */
 export function sessionUrl(env, input) {
   const id = input?.session_id ?? env?.[SESSION_ENV]
-  if (typeof id !== 'string' || !ID.test(id)) return null
+  if (!validSessionId(id)) return null
   const host = remoteHostId(env)
   return host ? `https://chatgpt.com/codex/remote/thread/${id}?hostId=${host}` : null
 }

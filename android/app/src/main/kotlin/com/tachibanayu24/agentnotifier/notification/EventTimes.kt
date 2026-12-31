@@ -2,6 +2,10 @@ package com.tachibanayu24.agentnotifier.notification
 
 import android.content.Context
 
+// 呼び出しは同じセッションの確認待ちと別々に残るので、どちらが先に届いても互いを古いものにしない
+internal val FcmEvent.orderKey: String
+    get() = if (this is FcmEvent.Notify && kind == NotifyKind.Help) "help:$sessionId" else sessionId
+
 /** 覚えておくセッションの数。これを超えたら、古いものから忘れる */
 const val EVENT_TIMES_LIMIT = 200
 
@@ -47,7 +51,7 @@ fun rememberEventTime(times: Map<String, LastEvent>, event: FcmEvent, limit: Int
         }
     }
     event.ended.filter { it != event.sessionId }.forEach { put(it, null, 0) }
-    put(event.sessionId, event.eventId, event.seq)
+    put(event.orderKey, event.eventId, event.seq)
     return next.entries.sortedByDescending { it.value.at }.take(limit).associate { it.key to it.value }
 }
 
@@ -60,7 +64,7 @@ object EventTimes {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun of(context: Context, sessionId: String): LastEvent? = LastEvent.parse(prefs(context).all[sessionId])
+    fun of(context: Context, event: FcmEvent): LastEvent? = LastEvent.parse(prefs(context).all[event.orderKey])
 
     fun remember(context: Context, event: FcmEvent) {
         val prefs = prefs(context)

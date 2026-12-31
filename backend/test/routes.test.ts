@@ -4,7 +4,9 @@ import { failure, ok, start } from './worker.ts'
 
 const MIN = 60_000
 const wait = { machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'wait', at: 10, cwd: '/x/factory', message: '許可が要ります' }
-const usage = (used: number) => ({ accounts: [{ name: 'claude', windows: [{ label: '5h', used, resets_at: Date.now() + 60 * MIN }] }] })
+const usage = (used: number, updated_at?: number) => ({
+  accounts: [{ name: 'claude', updated_at, windows: [{ label: '5h', used, resets_at: Date.now() + 60 * MIN }] }],
+})
 
 test('共有シークレットが無い、違うときは、何も読ませず、書かせない', async (t) => {
   const backend = start(t)
@@ -260,4 +262,110 @@ test('見張りから外したマシンは、途絶えても通知しない', as
   assert.deepEqual((await backend.request('DELETE', '/v1/heartbeat/mini')).body, { ok: true, removed: false })
   await backend.cron()
   assert.deepEqual(backend.sent, [])
+})
+
+test('時計が進んだマシンの出来事や生存一覧で、時計を直したあとの確認待ちを妨げない', async (t) => {
+  const backend = start(t)
+  const at = Date.now()
+  const future = at + 60 * MIN
+  const fast = await backend.post('/v1/events', { ...wait, event: 'start', at: future })
+  const normal = await backend.post('/v1/events', { ...wait, at })
+  assert.deepEqual([fast.status, normal.body.applied], [400, true])
+  const list = await backend.post('/v1/events', { ...wait, session_id: 'other', at, alive_at: future, alive: { claude: [] } })
+  assert.equal(list.status, 400)
+  assert.equal((await backend.get('/v1/sessions')).body.sessions[0].state, 'waiting')
+})
+
+test('不正な ID の混じった生存一覧で、ほかのセッションを消さない', async (t) => {
+  const backend = start(t)
+  await backend.post('/v1/events', wait)
+  await backend.post('/v1/events', { ...wait, event: 'prompt', at: 20, session_id: 'other', alive: { claude: ['s1:typo', 'other'], codex: [] } })
+  assert.equal((await backend.get('/v1/sessions')).body.sessions.length, 2)
+})
+
+test('不正な生存一覧を除外したら、エージェント不明の行を残し、正常な一覧の行だけを照合する', async (t) => {
+  const backend = start(t)
+  const prompt = { ...wait, event: 'prompt' }
+  await backend.post('/v1/events', { ...prompt, agent: null })
+  await backend.post('/v1/events', { ...prompt, agent: null, session_id: 's2' })
+  await backend.post('/v1/events', { ...prompt, agent: 'codex', session_id: 'gone' })
+  await backend.post('/v1/events', { ...prompt, session_id: 'other', at: 20, alive: { claude: ['s1', 'bad:id'], codex: [] } })
+  const sessions = (await backend.get('/v1/sessions')).body.sessions
+  assert.deepEqual(sessions.map((s: { session_id: string }) => s.session_id).sort(), ['other', 's1', 's2'])
+})
+
+test('長すぎるマシン名を切って別のマシンとして登録しない', async (t) => {
+  const backend = start(t)
+  const machine = 'x'.repeat(81)
+  for (const path of ['/v1/events', '/v1/help', '/v1/note', '/v1/heartbeat']) {
+    assert.equal((await backend.post(path, { ...wait, machine })).status, 400, path)
+  }
+  assert.equal((await backend.request('DELETE', '/v1/heartbeat/' + machine)).status, 400)
+  assert.deepEqual(backend.db.query('SELECT machine FROM heartbeats'), [])
+  assert.equal((await backend.post('/v1/heartbeat', { machine: machine.slice(1) })).status, 200)
+  assert.equal((await backend.request('DELETE', '/v1/heartbeat/' + machine.slice(1))).body.removed, true)
+})
+
+test('90% と 100% の通知が重なって両方とも送れなければ、次の 95% で通知する', async (t) => {
+  const backend = start(t)
+  let refuse = () => {}
+  backend.fcm = () => new Promise((resolve) => (refuse = () => resolve(failure(400))))
+  const first = backend.post('/v1/usage', usage(91))
+  while (!backend.sent.length) await new Promise(setImmediate)
+  const second = backend.post('/v1/usage', usage(100))
+  const refuseFirst = refuse
+  while (backend.sent.length < 2) await new Promise(setImmediate)
+  refuseFirst()
+  assert.equal((await first).body.notified, 0)
+  refuse()
+  assert.equal((await second).body.notified, 0)
+  backend.fcm = ok
+  assert.equal((await backend.post('/v1/usage', usage(95))).body.notified, 1)
+})
+
+test('利用枠の取得時刻が 1 分を超えて進んでいたら拒否し、時計を直したあとの 100% を通知する', async (t) => {
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const backend = start(t)
+  const fast = await backend.post('/v1/usage', usage(10, now + 24 * 60 * MIN))
+  const normal = await backend.post('/v1/usage', usage(100, now))
+  const saved = (await backend.get('/v1/usage')).body.accounts[0]
+  assert.deepEqual([fast.status, saved.windows[0].used, normal.body.notified], [400, 100, 1])
+  assert.equal((await backend.post('/v1/usage', usage(100, now + MIN))).status, 200)
+  assert.equal((await backend.post('/v1/usage', usage(100, now + MIN + 1))).status, 400)
+})
+
+test('保存済みの利用枠の取得時刻が 1 日先でも、正常な更新で 100% を保存して通知する', async (t) => {
+  const backend = start(t)
+  const now = Date.now()
+  const old = usage(10, now + 24 * 60 * MIN)
+  backend.db.query('INSERT INTO usage (id, accounts, updated_at) VALUES (1, ?, ?)', JSON.stringify(old.accounts), now)
+  const normal = await backend.post('/v1/usage', usage(100, now))
+  const saved = (await backend.get('/v1/usage')).body.accounts[0]
+  assert.deepEqual([saved.updated_at, saved.windows[0].used, normal.body.notified], [now, 100, 1])
+})
+
+test('リセット時刻の分からない枠に古い数字が届いても通知を繰り返さない', async (t) => {
+  const backend = start(t)
+  const post = (updated_at: number, used: number) =>
+    backend.post('/v1/usage', { accounts: [{ name: 'claude', updated_at, windows: [{ label: '5h', used }] }] })
+  await post(300, 91)
+  await post(200, 10)
+  const saved = (await backend.get('/v1/usage')).body.accounts[0]
+  assert.deepEqual([saved.updated_at, (await post(330, 93)).body.notified], [300, 0])
+  await Promise.all([post(500, 94), post(400, 95)])
+  assert.equal((await backend.get('/v1/usage')).body.accounts[0].updated_at, 500)
+})
+
+test('同じミリ秒に続けて送る呼び出しと利用枠にも、端末で順序と再配信を見分けられる値を付ける', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const backend = start(t)
+  for (const message of ['A', 'B']) await backend.post('/v1/help', { ...wait, message })
+  for (const used of [91, 100]) await backend.post('/v1/usage', usage(used))
+  for (const i of [0, 2]) {
+    const first = backend.sent[i]!.data
+    const second = backend.sent[i + 1]!.data
+    assert.ok(first.event_id && second.event_id && first.event_id !== second.event_id)
+    assert.ok(Number(second.at) > Number(first.at) || (first.at === second.at && Number(second.seq) > Number(first.seq)))
+  }
 })

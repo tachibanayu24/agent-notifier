@@ -1,5 +1,6 @@
 // 常時動かすマシンが送るハートビート。途絶えたことと戻ったことを通知に直す。副作用を持たない。
 
+import { machineName } from './events.ts'
 import { span, type Notification } from './notification.ts'
 
 export interface MachineRow {
@@ -19,8 +20,7 @@ export const REMIND_EVERY_MS = 24 * 3600_000
 
 export function parseHeartbeat(body: unknown): string | null {
   if (typeof body !== 'object' || body === null) return null
-  const machine = (body as Record<string, unknown>).machine
-  return typeof machine === 'string' && machine.length > 0 ? machine.slice(0, 80) : null
+  return machineName((body as Record<string, unknown>).machine)
 }
 
 /** いま途絶えを通知するべきマシン。 */

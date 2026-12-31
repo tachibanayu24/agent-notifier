@@ -203,7 +203,8 @@ export function findSession(sessionId, dir) {
 }
 
 /** 通知をタップしたときに開く URL。Remote Control につながっていなければ null。 */
-export const sessionUrl = (env) => (env.CLAUDE_CODE_BRIDGE_SESSION_ID ? `https://claude.ai/code/${env.CLAUDE_CODE_BRIDGE_SESSION_ID}` : null)
+const bridgeUrl = (id) => (id ? `https://claude.ai/code/${id}` : null)
+export const sessionUrl = (env) => bridgeUrl(env.CLAUDE_CODE_BRIDGE_SESSION_ID)
 
 /** エージェントの定義。項目の意味は index.mjs にある。 */
 export const claude = {
@@ -226,8 +227,8 @@ export const claude = {
     // 起動のしかたは `sdk-cli`、`sdk-ts` のように届く。バックグラウンドのセッション（kind が bg）は、本人の答えを待つので知らせる
     const entrypoint = session?.entrypoint ?? where.env.CLAUDE_CODE_ENTRYPOINT ?? ''
     // Remote Control につながっているセッション（スマホから始めたものを含む）は、起動のしかたが何であっても、本人が向き合っている
-    const remote = Boolean(session?.bridgeSessionId || where.env.CLAUDE_CODE_BRIDGE_SESSION_ID)
-    return entrypoint.startsWith('sdk') && !remote ? false : { name: session?.name ?? null }
+    const url = sessionUrl(where.env) ?? bridgeUrl(session?.bridgeSessionId)
+    return entrypoint.startsWith('sdk') && !url ? false : { name: session?.name ?? null, url }
   },
   aliveSessionIds: aliveIn,
 }

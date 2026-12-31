@@ -44,6 +44,8 @@ npm run typecheck
 | POST | `/v1/heartbeat` | A watched machine sends a heartbeat: `{machine}` |
 | DELETE | `/v1/heartbeat/<machine>` | Stops watching a machine |
 
+All endpoints that take a `machine` require a nonempty name of at most 80 characters. Longer names are rejected with HTTP 400.
+
 ### `POST /v1/events`
 
 ```json
@@ -67,11 +69,11 @@ npm run typecheck
 `event` is one of `start`, `prompt`, `wait`, `resume`, `stop`, `fail`, `end`. `id`, `agent`, `at`, and everything from `workspace` on are optional.
 
 - `id` identifies the event (up to 64 letters, digits, `_` and `-`; anything else is treated as no `id`). A retry uses the same value. An event with the same ID as the last one applied, or as another one applied at that same `at`, is dropped, and `applied` in the response is false. Without an `id`, an event with the same `event` and `at` is taken as a retry.
-- `at` is when the event happened on the hook's side, in milliseconds. Events of a session are applied in this order, not the order they arrive, and older ones are dropped (`applied` is false). Without it, the time of arrival is used. The time of an event that arrives for a session with no row (ended, removed from the list, or not created yet) is kept in `absent_sessions` for a day, and no row is created from an earlier event.
-- `alive` lists, per agent, the IDs of the sessions alive on the machine. For each agent present, rows that aren't in the list and have only received events earlier than `at` are removed. Leave out an agent whose list isn't known.
+- `at` is when the event happened on the hook's side, in milliseconds. Events of a session are applied in this order, not the order they arrive, and older ones are dropped (`applied` is false). Without it, the time of arrival is used and the backend keeps the event ID for a day to recognize retries. The backend rejects events with `at` or `alive_at` more than one minute ahead of its clock. The time of an event that arrives for a session with no row (ended, removed from the list, or not created yet) is kept in `absent_sessions` for a day, and no row is created from an earlier event.
+- `alive` lists, per agent, the IDs of the sessions alive on the machine. For each agent present, rows that aren't in the list and have only received events earlier than `at` are removed. An invalid session ID discards that agent's entire list. Leave out an agent whose list isn't known.
 - `session_id` holds letters, digits, `_` and `-` only (rejected otherwise), so that it can't collide with the keys of other notifications (`machine:…`, `usage:…`).
 - `url` is accepted only when it starts with `https://` and is ASCII.
-- A row that has received no event for seven days is removed.
+- The session list and the five-minute sweep remove rows after seven days of inactivity. The sweep skips expired messages.
 - `machine_color` is the color that stands for the machine, as `#rrggbb` (optional; anything else is ignored). The app and the widget paint the machine's label with it.
 - Length limits: `machine` 80 and `session_id` 200 (rejected beyond that), `workspace` and `name` 120, `cwd` 1000, `url` 500 characters.
 
@@ -108,7 +110,7 @@ Waiting sessions come first, then running (`working`), then idle. `notice` tells
 
 `label` is the length of the window (`5h`, `7d`), `scope` is what it covers (a model's name, for example; null for the overall window), `used` is the percentage used, and `resets_at` is when the window resets, in milliseconds. `notice` is a reason not to take the numbers at face value, and `updated_at` is when the numbers were taken, in milliseconds. `plan`, `scope`, `resets_at`, `extras`, `notice` and `updated_at` are optional.
 
-There is one set of usage for everything, replaced by whatever arrives. Pick one machine to send it.
+Each POST replaces the set of accounts. When both snapshots of an account include `updated_at`, the backend keeps the newer observation. Pick one machine to send it.
 
 ## FCM messages
 
@@ -116,10 +118,10 @@ Only data messages are sent.
 
 | `type` | Contents | Priority |
 |---|---|---|
-| `notify` | `kind`, `title`, `body`, `url`, `session_id`; `agent` for a session's notification and for `[HELP]`; `at` for a session's notification and for `[DOWN]` and `[UP]`; `event_id` for a session's notification | high |
+| `notify` | `kind`, `title`, `body`, `url`, `session_id`; `agent` for a session's notification and for `[HELP]`; `at` except for `[NOTE]`, `event_id` for session notifications, `[HELP]` and usage alerts, and `seq` to order events in the same millisecond | high |
 | `sync` | `session_id`, `state` (`working`, `waiting`, `idle`, `ended`, `unchanged`); `at` and `event_id` unless `state` is `unchanged` | normal |
 
-`at` is when the event behind the message happened, and `event_id` is its ID. FCM doesn't guarantee order, and a message can be delivered twice, so the app uses them to ignore what is older than, or the same as, what it has applied. A session that left the list gets its own `sync` with `state` `ended` when its notification may still be on the phone. A `sync` whose `state` is `unchanged` only makes the widgets reload the list.
+`at` is when the event behind the message happened, and `event_id` is its ID. FCM doesn't guarantee order, and a message can be delivered twice, so the app uses them to ignore what is older than, or the same as, what it has applied. The app tracks the order of `[HELP]` separately from session events. A session that left the list gets its own `sync` with `state` `ended` when its notification may still be on the phone. A `sync` whose `state` is `unchanged` only makes the widgets reload the list.
 
 A `sync` that only makes the widgets reload the list gets a `collapse_key` and a TTL of 15 minutes, so that only the last one arrives after the phone was unreachable. One that removes a notification on the phone gets neither.
 

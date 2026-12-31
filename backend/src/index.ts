@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { bearerAuth } from './auth.ts'
-import { deliver, deliverPending, pendingAlert, refreshWidgets, retryFor, type PendingAlert } from './delivery.ts'
-import { CALLS, callNotification, notificationFor, orderSessions, parseEvent, parseCall } from './events.ts'
+import { deliver, deliverPending, notificationOrder, pendingAlert, refreshWidgets, retryFor, type PendingAlert } from './delivery.ts'
+import { CALLS, callNotification, hasFutureTime, isTooFarAhead, machineName, notificationFor, orderSessions, parseEvent, parseCall } from './events.ts'
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat.ts'
 import { messageOf, refreshData, syncData } from './messages.ts'
 import { notify, push, type PushEnv } from './push.ts'
@@ -48,9 +48,9 @@ app.post('/v1/devices/register', async (c) => {
 
 app.post('/v1/events', async (c) => {
   const event = parseEvent(await c.req.json().catch(() => null))
-  if (!event) return c.json({ error: 'invalid event' }, 400)
-  const db = c.env.DB
   const now = Date.now()
+  if (!event || hasFutureTime(event, now)) return c.json({ error: 'invalid event' }, 400)
+  const db = c.env.DB
   // 通知は出来事の反映と同時に書くので、題に要るマシンの数は先に数える。ここで失敗しても、まだ反映していないので、フックが送り直せる
   const machines = await db
     .prepare('SELECT COUNT(*) AS n FROM (SELECT machine FROM sessions UNION SELECT ?)')
@@ -81,7 +81,9 @@ for (const call of CALLS) {
     )
       .bind(request.machine)
       .first<{ n: number }>()
-    const pushed = await notify(c.env, callNotification(call, request, machines?.n ?? 1, crypto.randomUUID()))
+    const id = crypto.randomUUID()
+    const order = call === 'help' ? { ...(await notificationOrder(c.env.DB, Date.now())), event_id: id } : {}
+    const pushed = await notify(c.env, { ...callNotification(call, request, machines?.n ?? 1, id), ...order })
     return c.json({ ok: true, pushed })
   })
 }
@@ -99,8 +101,9 @@ app.get('/v1/sessions', async (c) => {
 
 app.post('/v1/usage', async (c) => {
   const accounts = parseUsage(await c.req.json().catch(() => null))
-  if (!accounts) return c.json({ error: 'invalid usage' }, 400)
-  const claimed = await claimAlerts(c.env.DB, accounts, Date.now())
+  const now = Date.now()
+  if (!accounts || accounts.some((a) => isTooFarAhead(a.updated_at, now))) return c.json({ error: 'invalid usage' }, 400)
+  const claimed = await claimAlerts(c.env.DB, accounts, now)
   if (!claimed) return c.json({ error: 'usage is being updated' }, 503)
   const notified = await deliverAlerts(c.env, claimed)
   return c.json({ ok: true, changed: claimed.changed, notified })
@@ -184,7 +187,9 @@ async function deliverHeartbeat(env: PushEnv, machine: string, pending: PendingA
 
 /** 見張りから外す。マシンをやめるときに呼ぶ。呼ばなければ、途絶えとして通知が続く */
 app.delete('/v1/heartbeat/:machine', async (c) => {
-  const result = await c.env.DB.prepare('DELETE FROM heartbeats WHERE machine = ?').bind(c.req.param('machine')).run()
+  const machine = machineName(c.req.param('machine'))
+  if (!machine) return c.json({ error: 'invalid machine' }, 400)
+  const result = await c.env.DB.prepare('DELETE FROM heartbeats WHERE machine = ?').bind(machine).run()
   return c.json({ ok: true, removed: result.meta.changes > 0 })
 })
 
@@ -214,7 +219,8 @@ export default {
   fetch: app.fetch,
   scheduled: (_controller, env, ctx) => {
     ctx.waitUntil(alertSilentMachines(env))
-    ctx.waitUntil(deliverPending(env))
+    const now = Date.now()
+    ctx.waitUntil(sweep(env.DB, now, STALE_AFTER_MS).then(() => deliverPending(env, now - STALE_AFTER_MS)))
     ctx.waitUntil(retryAlerts(env, Date.now()))
   },
 } satisfies ExportedHandler<Bindings>

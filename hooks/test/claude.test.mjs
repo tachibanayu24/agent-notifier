@@ -463,6 +463,7 @@ test('Remote Control につながっているセッションは、起動のし�
   writeFileSync(join(tmp, '.claude/sessions/1.json'), JSON.stringify({ sessionId: 's1', kind: 'interactive', entrypoint: 'sdk-cli', bridgeSessionId: 'session_01X', pid: process.pid }))
   await runHook({ hook_event_name: 'Stop', session_id: 's1', cwd: '/x' }, tmp)
   assert.deepEqual(received.map((r) => r.body.event), ['stop'])
+  assert.equal(received[0].body.url, 'https://claude.ai/code/session_01X')
 })
 
 test('バックグラウンドのセッションは、本人の答えを待つので送る', async (t) => {
@@ -893,4 +894,37 @@ test('続けて求めた許可のうち、通知が届く長さだけ待って�
   assert.equal(find([{ ...a, quiet: false, since: a.at, at: 7000 }, b], 7800), b)
   // ずっと前に承認されて、まだ動いているものは選ばない
   assert.equal(find([asked(1), { ...b, at: 60_000 }], 66_000).at, 60_000)
+})
+
+test('長すぎるセッションの ID では、確認待ちを送らず目印も残さない', async (t) => {
+  const { run, events } = await hooked(t)
+  for (const length of [200, 201]) await run({ ...notice(), session_id: 'a'.repeat(length) })
+  assert.deepEqual(events(), ['wait'])
+  assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting', 'a'.repeat(201))), null)
+})
+
+test('マシン名が長すぎたら、出来事を送らない', async (t) => {
+  const { run, events } = await hooked(t)
+  const env = join(tmp, '.config/agent-notifier/env')
+  const original = readFileSync(env, 'utf8')
+  for (const length of [80, 81]) {
+    writeFileSync(env, original.replace('MacBook', 'a'.repeat(length)))
+    await run({ hook_event_name: 'Stop', session_id: 's1', cwd: '/x' })
+  }
+  assert.deepEqual(events(), ['stop'])
+})
+
+test('残った待ちを送れなかったら、次のツールが動いたときにその本文で送り直す', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
+  addWaiting(dir, { actor: 'sub1', tool: 'Bash', message: 'A' })
+  age(tmp, 6000)
+  addWaiting(dir, { actor: '', tool: 'Bash', message: 'B' })
+  configure(tmp, 'http://127.0.0.1:1')
+  await runHook(ran('touch b'), tmp)
+  configure(tmp, `http://127.0.0.1:${port}`)
+  await runHook(ran('touch c'), tmp)
+  assert.deepEqual(received.map((r) => [r.body.event, r.body.message]), [['wait', 'A']])
+  assert.deepEqual(readWaiting(dir).map((w) => w.message), ['A'])
 })

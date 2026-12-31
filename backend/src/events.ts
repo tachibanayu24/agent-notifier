@@ -35,6 +35,8 @@ export interface HookEvent {
    * 一覧のあるエージェントの行だけを、一覧と突き合わせて消す。一覧が分からないエージェントは入れない
    */
   alive: Record<string, string[]> | null
+  /** 不正な一覧を除外したときは、エージェントが分からない行を照合できない */
+  alive_incomplete?: boolean
 }
 
 /** これより短い手番は、端末の前で見ているはずなので知らせない */
@@ -90,20 +92,34 @@ const httpsUrl = (value: unknown): string | null => {
  * 生きているセッションの一覧。行を消すのに使うので、形のおかしい一覧は、分かる分だけを使わずに丸ごと捨てる。
  * どのエージェントの一覧も使えなければ null
  */
-function parseAlive(value: unknown): Record<string, string[]> | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+function parseAlive(value: unknown): Pick<HookEvent, 'alive' | 'alive_incomplete'> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return { alive: null }
   const alive: Record<string, string[]> = {}
-  for (const [agent, ids] of Object.entries(value)) {
+  const lists = Object.entries(value)
+  for (const [agent, ids] of lists) {
     if (agentId(agent) === null || !Array.isArray(ids) || ids.length > MAX_ALIVE) continue
-    if (ids.every((id): id is string => text(id, LIMITS.session_id) !== null)) alive[agent] = ids
+    if (ids.every((id): id is string => sessionId(id) !== null)) alive[agent] = ids
   }
-  return Object.keys(alive).length > 0 ? alive : null
+  const kept = Object.keys(alive).length
+  if (kept === 0) return { alive: null }
+  return kept < lists.length ? { alive, alive_incomplete: true } : { alive }
 }
+
+export const machineName = (value: unknown) => text(value, LIMITS.machine)
+
+// 小さな時計のずれは許す。大きく進んだ時刻を残すと、時計を直したあとの出来事まで古いものとして捨ててしまう
+const CLOCK_SKEW_MS = 60_000
+
+export const isTooFarAhead = (at: number | null | undefined, now: number) =>
+  at != null && at > now + CLOCK_SKEW_MS
+
+export const hasFutureTime = (event: HookEvent, now: number) =>
+  isTooFarAhead(event.at, now) || isTooFarAhead(event.alive_at, now)
 
 export function parseEvent(body: unknown): HookEvent | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
-  const machine = text(b.machine, LIMITS.machine)
+  const machine = machineName(b.machine)
   const session_id = sessionId(b.session_id)
   const cwd = cutText(b.cwd, LIMITS.cwd)
   const event = EVENTS.find((e) => e === b.event)
@@ -124,7 +140,7 @@ export function parseEvent(body: unknown): HookEvent | null {
     url: httpsUrl(b.url),
     message: cutText(b.message, LIMITS.message),
     turn_seconds: typeof b.turn_seconds === 'number' && Number.isFinite(b.turn_seconds) ? b.turn_seconds : null,
-    alive: parseAlive(b.alive),
+    ...parseAlive(b.alive),
   }
 }
 
@@ -212,7 +228,7 @@ export interface CallRequest {
 export function parseCall(body: unknown): CallRequest | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
-  const machine = text(b.machine, LIMITS.machine)
+  const machine = machineName(b.machine)
   const cwd = cutText(b.cwd, LIMITS.cwd)
   const message = cutText(b.message, LIMITS.message)
   if (!machine || !cwd || !message || cut(message) === '') return null

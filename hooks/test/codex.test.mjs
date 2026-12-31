@@ -513,6 +513,8 @@ test('ChatGPT アプリにつないだマシンのフックは、通知に URL �
 test('セッションの ID が分からないときと、ChatGPT アプリにつないでいないときは、開く先を付けない', NO_SQLITE, (t) => {
   const home = enrolledHome(t, [['env_1', 1]])
   assert.equal(codex.url({ CODEX_HOME: home }, null), null)
+  assert.equal(codex.url({ CODEX_HOME: home }, { session_id: 'x'.repeat(201) }), null)
+  assert.ok(codex.url({ CODEX_HOME: home }, { session_id: 'x'.repeat(200) }))
   assert.equal(codex.url({ CODEX_HOME: home, CODEX_SESSION_ID: 'a b' }, null), null)
   assert.equal(codex.url({}, { session_id: 's1' }), null)
   assert.equal(codex.url({ HOME: join(home, 'none') }, { session_id: 's1' }), null)

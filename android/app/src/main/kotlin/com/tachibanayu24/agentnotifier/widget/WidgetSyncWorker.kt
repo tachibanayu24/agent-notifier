@@ -18,7 +18,14 @@ import com.tachibanayu24.agentnotifier.data.SessionsJson
 import com.tachibanayu24.agentnotifier.notification.Notifier
 import com.tachibanayu24.agentnotifier.notification.NotifyKind
 import com.tachibanayu24.agentnotifier.notification.fetchSessions
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
+
+// 定期同期、FCM、タップは別々に動く。古い応答が最後に保存されないように、取得から描画までを順に行う
+private val widgetSync = Mutex()
+
+internal suspend fun syncInOrder(sync: suspend () -> Boolean): Boolean = widgetSync.withLock { sync() }
 
 /**
  * backend からセッションの一覧と利用枠を取り、置かれているウィジェットの状態に書く。用済みになった確認待ちの通知も消す。
@@ -33,7 +40,9 @@ class WidgetSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
          * ウィジェットの内容を取り直す。取れなかったものがあれば false。
          * Worker のほかに、ウィジェットのタップからも呼ぶ（WorkManager を通すと、通信できないときに始まらず、同期中の表示を消せない）
          */
-        suspend fun syncWidgets(ctx: Context): Boolean {
+        suspend fun syncWidgets(ctx: Context): Boolean = syncInOrder { sync(ctx) }
+
+        private suspend fun sync(ctx: Context): Boolean {
             val manager = GlanceAppWidgetManager(ctx)
             val sessionIds = manager.getGlanceIds(AgentNotifierWidget::class.java)
             val usageIds = manager.getGlanceIds(UsageWidget::class.java)

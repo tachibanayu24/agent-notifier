@@ -13,7 +13,7 @@ sealed interface FcmEvent {
     /** 一緒に知らされた、一覧から消えたセッション。前のバージョンのバックエンドだけが付ける */
     val ended: List<String>
 
-    /** もとになった出来事の ID。同じ出来事の再配信を見分ける。セッションの知らせでなければ null */
+    /** もとになった出来事の ID。同じ出来事の再配信を見分ける。ID の無い知らせでは null */
     val eventId: String?
 
     /** 同じミリ秒に起きた出来事の順序。古いフックでは 0 */
@@ -188,7 +188,7 @@ private val SESSION_ID = Regex("[A-Za-z0-9_-]+")
 fun settledWaits(shown: Map<NotificationKey, Long?>, sessions: List<Session>): List<NotificationAction> {
     val waiting = sessions.filter { it.hasNotice }.map { it.sessionId }.toSet()
     return shown.filter { (key, at) ->
-        // 時刻の無いものは、セッションの通知ではない（利用枠、テスト通知）
+        // 時刻の無いものは、セッションの通知ではない（テスト通知など）
         at != null && key.id == NotifyKind.Wait.notificationId && SESSION_ID.matches(key.tag) && key.tag !in waiting
     }.map { (key, at) -> NotificationAction.Cancel(key, notAfter = at) }
 }

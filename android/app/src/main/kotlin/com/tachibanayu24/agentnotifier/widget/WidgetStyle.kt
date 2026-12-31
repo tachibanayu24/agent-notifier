@@ -3,6 +3,7 @@ package com.tachibanayu24.agentnotifier.widget
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
@@ -13,16 +14,13 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
+import androidx.glance.LocalGlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
-import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.updateAll
-import androidx.glance.currentState
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -97,8 +95,24 @@ internal fun WidgetFrame(content: @Composable ColumnScope.() -> Unit) {
     Column(modifier = GlanceModifier.fillMaxSize().background(ImageProvider(R.drawable.widget_background)), content = content)
 }
 
-/** タップで始めた同期の最中か。見出しの時刻の代わりに、同期中であることを出す */
-internal val SYNCING_KEY = booleanPreferencesKey("syncing")
+// タップの処理はプロセスと一緒に終わるので、同期中の表示は永続化しない。連打したときは最後の処理まで表示する
+private val active = mutableStateMapOf<GlanceId, Int>()
+
+internal fun isRefreshing(id: GlanceId) = id in active
+
+internal suspend fun refreshing(id: GlanceId, redraw: suspend () -> Unit, sync: suspend () -> Unit) {
+    synchronized(active) { active[id] = (active[id] ?: 0) + 1 }
+    try {
+        redraw()
+        sync()
+    } finally {
+        synchronized(active) {
+            val left = active.getValue(id) - 1
+            if (left == 0) active.remove(id) else active[id] = left
+        }
+        withContext(NonCancellable) { redraw() }
+    }
+}
 
 /** タップで始めた同期を待つ長さ。ウィジェットのタップの処理は、長くは続けられない */
 private const val REFRESH_TIMEOUT_MS = 8_000L
@@ -109,19 +123,13 @@ private const val REFRESH_TIMEOUT_MS = 8_000L
  */
 class RefreshAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        setSyncing(context, glanceId, true)
-        try {
+        refreshing(glanceId, {
+            AgentNotifierWidget().updateAll(context)
+            UsageWidget().updateAll(context)
+        }) {
             val done = withTimeoutOrNull(REFRESH_TIMEOUT_MS) { WidgetSyncWorker.syncWidgets(context) }
             if (done != true) WidgetSyncWorker.enqueueOnce(context)
-        } finally {
-            withContext(NonCancellable) { setSyncing(context, glanceId, false) }
         }
-    }
-
-    private suspend fun setSyncing(context: Context, glanceId: GlanceId, syncing: Boolean) {
-        updateAppWidgetState(context, glanceId) { if (syncing) it[SYNCING_KEY] = true else it.remove(SYNCING_KEY) }
-        AgentNotifierWidget().updateAll(context)
-        UsageWidget().updateAll(context)
     }
 }
 
@@ -138,7 +146,7 @@ internal fun Rule() {
 @Composable
 internal fun HeaderBar(lastSyncMs: Long, content: @Composable RowScope.() -> Unit) {
     val context = LocalContext.current
-    val syncing = currentState<Preferences>()[SYNCING_KEY] == true
+    val syncing = isRefreshing(LocalGlanceId.current)
     Row(verticalAlignment = Alignment.CenterVertically, modifier = GlanceModifier.fillMaxWidth().height(30.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

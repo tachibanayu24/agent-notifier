@@ -153,3 +153,21 @@ test('1 回の POST に同じ枠が 2 つ入っていても、通知は、多い
   // 同じ名前の契約が 2 つあるときも同じ
   assert.deepEqual(titles([...one(90), ...one(95)]), [['[90%] claude 5h']])
 })
+
+test('リセット予定が数分先に直った枠は、前の予定を過ぎても通知を繰り返さない', () => {
+  const original = usageAlerts({}, one(91), at)
+  const later = one(93, { resets_at: at + 2 * HOUR + 300_000 })
+  for (const correction of [at + HOUR, at + 2 * HOUR + 1]) {
+    const corrected = usageAlerts(original.alerted, later, correction)
+    const after = usageAlerts(corrected.alerted, later, at + 2 * HOUR + 2)
+    assert.deepEqual(usageAlerts(after.alerted, later, at + 2 * HOUR + 3).alerts, [])
+  }
+})
+
+test('新しい枠の通知を送れなかったとき、前の枠の通知済みの記録を新しい枠に移さない', () => {
+  const before = usageAlerts({}, one(100), at).alerted
+  const accounts = one(91, { resets_at: at + 7 * HOUR })
+  const { alerts, alerted } = usageAlerts(before, accounts, at)
+  const kept = withoutUnsent(before, alerted, alerted, alerts)
+  assert.equal(usageAlerts(kept, accounts, at).alerts.length, 1)
+})

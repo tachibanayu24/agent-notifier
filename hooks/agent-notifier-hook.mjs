@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
 import { afterAnswer, afterTurn } from './decide.mjs'
-import { MESSAGE_LIMIT, RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, readWaiting, sequence, setDeadline, stamp, stoppedByUser, takeWaiting, workspaceTitle } from './lib.mjs'
+import { MESSAGE_LIMIT, RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, machineName, readWaiting, sequence, setDeadline, stamp, stoppedByUser, takeWaiting, validSessionId, workspaceTitle } from './lib.mjs'
 import { lastTurn, recordTurn } from './turns.mjs'
 
 const home = process.env.HOME || homedir()
@@ -77,7 +77,7 @@ async function main() {
   const raw = agent.notified && process.argv.length > 3 ? agent.notified(JSON.parse(process.argv[3]), where) : await readStdin()
   received = raw
   const input = agent.normalize ? agent.normalize(raw) : raw
-  if (typeof input?.session_id !== 'string' || !/^[\w-]+$/.test(input.session_id)) return
+  if (!validSessionId(input?.session_id)) return
   const marker = join(WAITING, input.session_id)
   const waiting = readWaiting(marker)
   const event = agent.eventFor(input, waiting)
@@ -113,7 +113,7 @@ async function main() {
 
   const config = loadConfig(CONFIG)
   const url = backendUrl(config)
-  if (!url || !config.AGENT_NOTIFIER_SHARED_SECRET) return cancel()
+  if (!url || !config.AGENT_NOTIFIER_SHARED_SECRET || !machineName(config)) return cancel()
 
   const turns = join(TURNS, input.session_id)
   const session = agent.open(input, event, where, at)
@@ -168,6 +168,7 @@ async function main() {
     env: process.env,
     config,
     name: session.name,
+    url: session.url,
     workspace: hurried || session.detached ? null : workspaceTitle(process.env),
     aliveAt: Date.now(),
     alive: aliveSessionIds(where),
@@ -176,7 +177,7 @@ async function main() {
     seconds: event === 'stop' ? agent.turnSeconds(input, at) : 0,
   })
   const res = await post(url, config.AGENT_NOTIFIER_SHARED_SECRET, body, budget.timeouts, at + budget.send)
-  // 再開が届かなかったら、目印を戻す。次のツールの実行でもう一度送る
+  // 再開や残った待ちが届かなかったら、目印を戻す。次のツールの実行でもう一度送る
   if (next.restore && !res?.ok) addWaiting(marker, next.restore)
 }
 
