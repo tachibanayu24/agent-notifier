@@ -34,6 +34,7 @@ async function main() {
   }
 
   const body = buildCall(message, { agent: callingAgent(process.env), env: process.env, config, cwd: process.cwd(), workspace: workspaceTitle(process.env) })
+  if (!body) fail('マシン名は 80 文字以内で設定してください。通知は送っていません')
   let res
   try {
     res = await fetch(`${url}/v1/${command}`, {

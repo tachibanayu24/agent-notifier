@@ -55,7 +55,25 @@ data class UiState(
 
 private const val POLL_EVERY_MS = 30_000L
 
+// 画面の更新はメインスレッドで始める。手動更新中に定期更新を重ねず、先に始まった取得の結果では表示を変えない
+internal class DashboardRefresh {
+    private var current: Any? = null
+
+    suspend fun <T> run(manual: Boolean, load: suspend () -> T, show: (T) -> Unit) {
+        if (!manual && current != null) return
+        val request = Any()
+        current = request
+        try {
+            val result = load()
+            if (current === request) show(result)
+        } finally {
+            if (current === request) current = null
+        }
+    }
+}
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val refreshes = DashboardRefresh()
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -120,23 +138,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun refreshNow(showIndicator: Boolean) {
-        val client = BackendClientHolder.ensure(getApplication()) ?: return
-        if (showIndicator) updateDashboard { it.copy(refreshing = true) }
-        val (sessions, usage) = coroutineScope {
-            val sessions = async { fetchSessions(getApplication(), client) }
-            val usage = async { client.getUsage() }
-            sessions.await() to usage.await()
-        }
-        val failure = sessions.exceptionOrNull() ?: usage.exceptionOrNull()
-        updateDashboard { before ->
-            before.copy(
-                // 片方だけ取れたときは、取れた分だけ新しくする
-                sessions = sessions.getOrNull()?.let(::buildWidgetRows) ?: before.sessions,
-                usage = usage.getOrNull()?.let(::buildUsageRows) ?: before.usage,
-                lastSyncMs = if (failure == null) System.currentTimeMillis() else before.lastSyncMs,
-                refreshing = false,
-                error = failure?.let { it.message ?: it.javaClass.simpleName },
-            )
+        refreshes.run(showIndicator, load = {
+            if (showIndicator) updateDashboard { it.copy(refreshing = true) }
+            val client = BackendClientHolder.ensure(getApplication()) ?: return@run null
+            coroutineScope {
+                val sessions = async { fetchSessions(getApplication(), client) }
+                val usage = async { client.getUsage() }
+                sessions.await() to usage.await()
+            }
+        }) { result ->
+            if (result == null) {
+                updateDashboard { it.copy(refreshing = false) }
+                return@run
+            }
+            val (sessions, usage) = result
+            val failure = sessions.exceptionOrNull() ?: usage.exceptionOrNull()
+            updateDashboard { before ->
+                before.copy(
+                    // 片方だけ取れたときは、取れた分だけ新しくする
+                    sessions = sessions.getOrNull()?.let(::buildWidgetRows) ?: before.sessions,
+                    usage = usage.getOrNull()?.let(::buildUsageRows) ?: before.usage,
+                    lastSyncMs = if (failure == null) System.currentTimeMillis() else before.lastSyncMs,
+                    refreshing = false,
+                    error = failure?.let { it.message ?: it.javaClass.simpleName },
+                )
+            }
         }
     }
 

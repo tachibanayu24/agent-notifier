@@ -95,15 +95,23 @@ function parseAlive(value: unknown): Record<string, string[]> | null {
   const alive: Record<string, string[]> = {}
   for (const [agent, ids] of Object.entries(value)) {
     if (agentId(agent) === null || !Array.isArray(ids) || ids.length > MAX_ALIVE) continue
-    if (ids.every((id): id is string => text(id, LIMITS.session_id) !== null)) alive[agent] = ids
+    if (ids.every((id): id is string => sessionId(id) !== null)) alive[agent] = ids
   }
   return Object.keys(alive).length > 0 ? alive : null
 }
 
+export const machineName = (value: unknown) => text(value, LIMITS.machine)
+
+// 小さな時計のずれは許す。大きく進んだ時刻を残すと、時計を直したあとの出来事まで古いものとして捨ててしまう
+const CLOCK_SKEW_MS = 60_000
+
+export const hasFutureTime = (event: HookEvent, now: number) =>
+  (event.at ?? 0) > now + CLOCK_SKEW_MS || (event.alive_at ?? 0) > now + CLOCK_SKEW_MS
+
 export function parseEvent(body: unknown): HookEvent | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
-  const machine = text(b.machine, LIMITS.machine)
+  const machine = machineName(b.machine)
   const session_id = sessionId(b.session_id)
   const cwd = cutText(b.cwd, LIMITS.cwd)
   const event = EVENTS.find((e) => e === b.event)
@@ -212,7 +220,7 @@ export interface CallRequest {
 export function parseCall(body: unknown): CallRequest | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
-  const machine = text(b.machine, LIMITS.machine)
+  const machine = machineName(b.machine)
   const cwd = cutText(b.cwd, LIMITS.cwd)
   const message = cutText(b.message, LIMITS.message)
   if (!machine || !cwd || !message || cut(message) === '') return null

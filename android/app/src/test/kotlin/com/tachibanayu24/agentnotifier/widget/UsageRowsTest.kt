@@ -55,6 +55,22 @@ class UsageRowsTest {
         buildUsageRows(UsageResponse(now, listOf(UsageAccount("claude", plan, windows.toList()))))
 
     @Test
+    fun invalidDurationsHaveNoForecast() {
+        assertNull(forecast(UsageWindow("0m", used = 95.0, resetsAt = now), now))
+        for (label in listOf("0m", "-1h", "${Long.MAX_VALUE}d")) assertNull(spanMs(label))
+        assertNull(forecast(UsageWindow("5h", used = 95.0, resetsAt = now + 5 * hour), now))
+    }
+
+    @Test
+    fun allWindowsFitInGlanceColumns() {
+        val windows = (1..12).map { UsageWindow("${it}h", used = if (it == 9) 100.0 else 50.0) }
+        val account = rows(*windows.toTypedArray()).single()
+        val columns = account.windowColumns()
+        assertEquals(account.windows, columns.flatten())
+        assertEquals(true, columns.all { it.size <= 10 })
+    }
+
+    @Test
     fun buildsAccountAndWindow() {
         val got = rows(UsageWindow("7d", "Fable", 41.4, now + 5 * day + 10 * hour)).single()
         assertEquals("CLAUDE", got.title)

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import type { HookEvent } from '../src/events.ts'
+import { eventFor } from '../../hooks/agents/claude.mjs'
+import { hookInput } from '../../hooks/test/session-state.mjs'
+import { stateAfter, type HookEvent } from '../src/events.ts'
 import { allPending, applyEvent, isPending, replacePending, sweep, type Applied, type Database, type Pending } from '../src/sessions.ts'
 import type { Notification } from '../src/notification.ts'
 import { memoryDatabase } from './database.ts'
@@ -143,10 +146,11 @@ test('まだ届いていない知らせは、行の無いセッションの記�
   const { own } = await applyEvent(db, event('sent', 'end', 2), 2)
   await replacePending(db, own!, null)
   await sweep(db, 2 * day, 7 * day)
-  assert.deepEqual((await allPending(db)).map((p) => p.session_id), ['owed'])
+  assert.deepEqual((await allPending(db, 0)).map((p) => p.session_id), ['owed'])
   // 届く見込みが無いまま、残り続けることもない
+  assert.deepEqual(await allPending(db, day), [])
   await sweep(db, 8 * day, 7 * day)
-  assert.deepEqual(await allPending(db), [])
+  assert.deepEqual(await allPending(db, 0), [])
 })
 
 test('時刻の無い再開を送り直しても、そのあいだに起きた確認待ちを捨てない', async () => {
@@ -352,3 +356,39 @@ test('生存一覧の新しさは、出来事が起きた時刻ではなく、�
   assert.deepEqual(late.ended, [])
   assert.equal(states(db).x, 'waiting')
 })
+
+for (const name of ['wait', 'end'] as const) {
+  test(`時刻の無い ${name} を別の出来事のあとに送り直しても状態を戻さない`, async () => {
+    const db = database()
+    await applyEvent(db, event('a', 'start', 1), 1)
+    const first = event('a', name, 0, { at: null, id: 'old', alive: { claude: [] } })
+    await applyEvent(db, first, 100)
+    await applyEvent(db, event('a', 'prompt', 200), 200)
+    await applyEvent(db, event('b', 'prompt', 210), 210)
+    const again = await applyEvent(db, first, 300)
+    assert.deepEqual([again.applied, states(db)], [false, { a: 'working', b: 'working' }])
+  })
+}
+
+test('開始のあとに再開が入力や確認待ちより先に届いても実行中になる', async () => {
+  const db = database()
+  for (const [name, at] of [['start', 1], ['resume', 4], ['wait', 3], ['prompt', 2]] as const) {
+    await applyEvent(db, event('s', name, at), 100)
+  }
+  assert.deepEqual(states(db), { s: 'working' })
+})
+
+// 状況ボードも読む表で、フックが送る出来事から実際に保存する状態までを確かめる
+const { cases } = JSON.parse(readFileSync(new URL('../../hooks/test/session-state-cases.json', import.meta.url), 'utf8'))
+for (const one of cases) {
+  test(`状態の定義: ${one.name} → ${one.state}`, async () => {
+    const db = database()
+    if (one.turn === 'ended') await applyEvent(db, event('s', 'prompt', 1), 1)
+    const name = eventFor(hookInput(one), null)
+    if (name) {
+      assert.equal(stateAfter(name), one.state)
+      await applyEvent(db, event('s', name, 2), 2)
+    }
+    assert.deepEqual(states(db), { s: one.state })
+  })
+}

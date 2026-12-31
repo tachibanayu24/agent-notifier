@@ -72,6 +72,14 @@ export function parseUsage(body: unknown): UsageAccount[] | null {
   return accounts
 }
 
+/** 古い数字が遅れて届いても、同じ POST に含まれるほかの契約の新しい数字は反映する */
+export function latestUsage(saved: UsageAccount[], accounts: UsageAccount[]): UsageAccount[] {
+  return accounts.map((account) => {
+    const old = saved.find((a) => a.name === account.name)
+    return old?.updated_at !== undefined && account.updated_at !== undefined && account.updated_at < old.updated_at ? old : account
+  })
+}
+
 /** 使った割合がこれらのしきい値に届いたら通知する。残りが少ないときと、使い切ったとき */
 export const ALERT_AT = [90, 100]
 /** リセットの時刻がこれより先へ動いたら、枠がリセットされたとみなす。同じ枠でも、取り方によって数分ずれるため */
@@ -111,9 +119,7 @@ function renewed(before: Alerted[string], w: UsageWindow): boolean {
  */
 export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: number): { alerts: Notification[]; alerted: Alerted } {
   // 見えなくなった枠の記録も、枠がリセットされる時刻までは残す。数字が一時的に取れないだけのことがある
-  const next: Alerted = Object.fromEntries(
-    Object.entries(alerted).filter(([, a]) => a.resets_at === null || a.resets_at > now),
-  )
+  const next: Alerted = { ...alerted }
   const alerts: Notification[] = []
   // 同じ枠が 2 つ届いたら、多いほう（同じなら、リセットの時刻が後のほう）だけを見る。どちらも見ると、同じしきい値を 2 回通知する
   const windows = new Map<string, { account: UsageAccount; w: UsageWindow }>()
@@ -132,6 +138,8 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
     const level = ALERT_AT.filter((at) => at <= w.used).pop() ?? 0
     if (level <= done) {
       if (before && done === 0) delete next[key]
+      // 同じ枠のリセット予定が補正されたら、送り直しの期限も新しい予定に合わせる
+      else if (before && w.resets_at !== null) next[key] = { ...before, resets_at: w.resets_at }
       continue
     }
     next[key] = { level, resets_at: w.resets_at }
@@ -142,6 +150,9 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
       url: '',
       session_id: `usage:${key}`,
     })
+  }
+  for (const [key, entry] of Object.entries(next)) {
+    if (entry.resets_at !== null && entry.resets_at <= now) delete next[key]
   }
   return { alerts, alerted: next }
 }
@@ -155,8 +166,11 @@ export function withoutUnsent(before: Alerted, claimed: Alerted, current: Alerte
   const next = { ...current }
   for (const alert of unsent) {
     const key = alert.session_id.slice('usage:'.length)
-    if (JSON.stringify(current[key]) !== JSON.stringify(claimed[key])) continue
-    if (before[key]) next[key] = before[key]
+    const entry = current[key]
+    if (!entry || entry.level !== claimed[key]?.level || JSON.stringify(entry.unsent) !== JSON.stringify(claimed[key]?.unsent)) continue
+    // 直前のしきい値も送信中のまま失敗したなら、通知済みには戻さない
+    const delivered = lastDelivered(before[key])
+    if (delivered) next[key] = delivered
     else delete next[key]
   }
   return next

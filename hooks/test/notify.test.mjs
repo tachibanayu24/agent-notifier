@@ -168,3 +168,8 @@ test('共有シークレットを出力しない', async (t) => {
 test('構文が正しい', () => {
   execFileSync(process.execPath, ['--check', CLI])
 })
+
+test('マシン名が長すぎたら、呼び出しを作らない', () => {
+  const config = { AGENT_NOTIFIER_MACHINE: 'a'.repeat(81) }
+  assert.equal(buildCall('理由', { agent: null, env: {}, config, cwd: '/x', workspace: null }), null)
+})

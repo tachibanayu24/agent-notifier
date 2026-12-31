@@ -96,8 +96,9 @@ private fun AccountCell(account: UsageAccountRow, modifier: GlanceModifier) {
             Text(text = listOfNotNull(account.label, account.plan).joinToString(" "), maxLines = 1, style = mono(Purple, 10))
         }
         account.caution?.let { Text(text = "⚠ $it", maxLines = 1, style = mono(WaitingColor, 9)) }
-        // Glance の入れ物は子を 10 個までしか持てないので、枠は別の Column にまとめる
-        Column { account.windows.take(8).forEach { WindowBlock(it) } }
+        account.windowColumns().forEach { windows ->
+            Column { windows.forEach { WindowBlock(it) } }
+        }
     }
 }
 

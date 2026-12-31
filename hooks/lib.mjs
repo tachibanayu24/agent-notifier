@@ -93,7 +93,7 @@ function answers(input, w) {
 
 /**
  * 確認待ちのうち、この入力のツールが動いたことで答えが出たもの。無ければ空。
- * 1 つのツールで答えが出るのは 1 件だけで、ID や入力まで一致するものを、名前だけで見るものより先に選ぶ。ほかに、答えは出たのに再開を送れなかったもの（`resend`）を、すべて返す
+ * 1 つのツールで答えが出るのは 1 件だけで、ID や入力まで一致するものを、名前だけで見るものより先に選ぶ。ほかに、答えは出たのに再開や残った待ちを送れなかったもの（`resend`）を、すべて返す
  */
 export function answered(waiting, input) {
   const all = waiting ?? []
@@ -190,7 +190,7 @@ export function privateDir(dir) {
  * ほかの項目は、分かるものだけを書く。
  *   input        ツールの入力（fingerprint）
  *   id           ツールの実行の ID（tool_use_id）
- *   resend       答えは出ているが、再開を送れなかった。次に動いたのがどのツールでも送り直す
+ *   resend       答えは出ているが、再開や残った待ちを送れなかった。次に動いたのがどのツールでも送り直す
  *   untilPrompt  ツールが終わっても手番が終わっても答えが出ておらず、本人の次の入力まで待ちが続く
  * `quiet` なら、まだ知らせていない待ちとして書く。`since` は、最初に書いた時刻（知らせると、ファイルの名前の時刻は変わる）。
  * エージェントの定義が足した項目も、そのまま残る
@@ -610,7 +610,13 @@ export function loadConfig(path) {
   return config
 }
 
-const machineName = (config) => config.AGENT_NOTIFIER_MACHINE || hostname().split('.')[0]
+// バックエンドが拒否する識別子は、別のマシンやセッションと取り違えないように切り詰めない
+export function machineName(config) {
+  const name = config.AGENT_NOTIFIER_MACHINE || hostname().split('.')[0]
+  return name && name.length <= 80 ? name : null
+}
+
+export const validSessionId = (id) => typeof id === 'string' && /^[\w-]{1,200}$/.test(id)
 
 /** そのマシンを表す色（`#rrggbb`）。一覧で、マシンの名前のラベルに使う。設定に無い、形が違うときは null */
 export const machineColor = (config) => (/^#[0-9a-f]{6}$/i.test(config.AGENT_NOTIFIER_MACHINE_COLOR ?? '') ? config.AGENT_NOTIFIER_MACHINE_COLOR : null)
@@ -623,8 +629,10 @@ export const MESSAGE_LIMIT = 1000
  * `agent` は呼んだエージェント（agents/index.mjs の callingAgent）。エージェントの外から呼んだときは null。
  */
 export function buildCall(message, { agent, env, config, cwd, workspace }) {
+  const machine = machineName(config)
+  if (!machine) return null
   return {
-    machine: machineName(config),
+    machine,
     agent: agent?.id ?? null,
     cwd,
     workspace,
@@ -640,7 +648,7 @@ export function buildCall(message, { agent, env, config, cwd, workspace }) {
  * `seconds` は手番にかかった秒数で、手番の終わりにだけ使う。
  * `alive` は、エージェントごとの、生きているセッションの ID。
  */
-export function buildEvent(event, input, { agent, id, at, seq, env, config, name, workspace, alive, aliveAt, message, seconds }) {
+export function buildEvent(event, input, { agent, id, at, seq, env, config, name, url, workspace, alive, aliveAt, message, seconds }) {
   return {
     id,
     machine: machineName(config),
@@ -653,7 +661,7 @@ export function buildEvent(event, input, { agent, id, at, seq, env, config, name
     cwd: input.cwd || env.PWD || '/',
     workspace,
     name: name || null,
-    url: agent.url(env, input),
+    url: url ?? agent.url(env, input),
     message: (typeof message === 'string' && clip(message, MESSAGE_LIMIT)) || null,
     turn_seconds: event === 'stop' ? seconds : null,
     alive,

@@ -1,10 +1,10 @@
 // 利用枠と、通知済みの記録を D1 に書く。
 
-import { pendingAlert, retryFor } from './delivery.ts'
+import { notificationOrder, pendingAlert, retryFor } from './delivery.ts'
 import { messageOf } from './messages.ts'
 import { push, type PushEnv } from './push.ts'
 import { SENDING_MS } from './sessions.ts'
-import { lastDelivered, usageAlerts, usageBody, withoutUnsent, type Alerted, type UsageAccount } from './usage.ts'
+import { lastDelivered, latestUsage, usageAlerts, usageBody, withoutUnsent, type Alerted, type UsageAccount } from './usage.ts'
 
 /** 読んでから書くまでのあいだに、ほかの POST が記録を書き換えていたときに、読み直してやり直す回数 */
 const ATTEMPTS = 5
@@ -24,14 +24,16 @@ export interface Claimed {
  * 書けないままなら null
  */
 export async function claimAlerts(db: D1Database, accounts: UsageAccount[], now: number): Promise<Claimed | null> {
-  const json = JSON.stringify(accounts)
   for (let i = 0; i < ATTEMPTS; i++) {
     const current = await db.prepare('SELECT accounts, alerted FROM usage WHERE id = 1').first<{ accounts: string; alerted: string }>()
+    const latest = latestUsage(current ? JSON.parse(current.accounts) : [], accounts)
+    const json = JSON.stringify(latest)
     const before = current ? (JSON.parse(current.alerted) as Alerted) : {}
-    const { alerts, alerted } = usageAlerts(before, accounts, now)
+    const { alerts, alerted } = usageAlerts(before, latest, now)
+    const order = alerts.length ? await notificationOrder(db, now) : null
     const keys = alerts.map((alert) => {
       const key = alert.session_id.slice('usage:'.length)
-      alerted[key]!.unsent = { ...pendingAlert(alert, now), previous: lastDelivered(before[key]) }
+      alerted[key]!.unsent = { ...pendingAlert({ ...alert, ...order, event_id: crypto.randomUUID() }, now), previous: lastDelivered(before[key]) }
       return key
     })
     const changed = current?.accounts !== json
@@ -43,9 +45,9 @@ export async function claimAlerts(db: D1Database, accounts: UsageAccount[], now:
         `INSERT INTO usage (id, accounts, alerted, updated_at) VALUES (1, ?1, ?2, ?3)
          ON CONFLICT(id) DO UPDATE SET accounts = excluded.accounts, alerted = excluded.alerted,
            updated_at = CASE WHEN usage.accounts = excluded.accounts THEN usage.updated_at ELSE excluded.updated_at END
-         WHERE usage.alerted = ?4`,
+         WHERE usage.alerted = ?4 AND usage.accounts = ?5`,
       )
-      .bind(json, JSON.stringify(alerted), now, current?.alerted ?? '{}')
+      .bind(json, JSON.stringify(alerted), now, current?.alerted ?? '{}', current?.accounts ?? null)
       .run()
     if (written.meta.changes > 0) return { changed, keys, before, alerted }
   }

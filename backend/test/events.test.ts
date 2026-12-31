@@ -24,6 +24,7 @@ test('手番の状態は、起きたことから決まる', () => {
   assert.equal(stateAfter('wait'), 'waiting')
   assert.equal(stateAfter('resume'), 'working')
   assert.equal(stateAfter('stop'), 'idle')
+  assert.equal(stateAfter('fail'), 'idle')
   assert.equal(stateAfter('end'), null)
 })
 

@@ -113,17 +113,22 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
   /** 同じ時刻に反映した出来事の ID に、この出来事を足す */
   const addId = (idParam: string, atParam: string) =>
     `CASE WHEN sessions.event_at = ${atParam} THEN json_insert(COALESCE(sessions.event_ids, json_array(sessions.event_id)), '$[#]', ${idParam}) ELSE json_array(${idParam}) END`
+  // 時刻の無い出来事は、セッションの行が消えても ID で見分ける。生存一覧も含め、同じバッチの最後にだけ ID を記録する
+  const untimed = event.at === null && event.id !== null
+  const fresh = untimed ? 'AND NOT EXISTS (SELECT 1 FROM untimed_events WHERE session_id = ? AND event_id = ?)' : ''
+  const receipt = untimed ? [event.session_id, id] : []
+
   /** 行の無いセッションに、この時刻までの出来事が届いたことを残す */
   const absent = (select: string, ...values: unknown[]) =>
     db
       .prepare(
-        `INSERT INTO absent_sessions (session_id, event_at, event_seq, unsent) ${select}
+        `INSERT INTO absent_sessions (session_id, event_at, event_seq, unsent) ${select} ${fresh}
          ON CONFLICT(session_id) DO UPDATE SET event_at = excluded.event_at, event_seq = excluded.event_seq,
            unsent = COALESCE(excluded.unsent, unsent)
          WHERE (event_at, event_seq) <= (excluded.event_at, excluded.event_seq)
          RETURNING session_id, unsent`,
       )
-      .bind(...values)
+      .bind(...values, ...receipt)
 
   // 前の内容の読み取りも、書き込みと同じバッチ（1 つのトランザクション）に入れる。
   // 別々に読むと、同時に届いた出来事どうしで、変わったかどうかを見誤る
@@ -140,24 +145,23 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
         clear,
         seq,
       ),
-      db.prepare('DELETE FROM sessions WHERE session_id = ?1 AND (event_at, event_seq) <= (?2, ?3) RETURNING session_id').bind(event.session_id, at, seq),
+      db.prepare(`DELETE FROM sessions WHERE session_id = ?1 AND (event_at, event_seq) <= (?2, ?3) ${fresh} RETURNING session_id`)
+        .bind(event.session_id, at, seq, ...receipt),
     )
   } else if (event.event === 'resume') {
-    // 再開は、確認待ちを実行中に戻すだけ。送り直しが終了のあとに届いても、行を作り直さない。
-    // 確認待ちでなければ状態を変えず（終わった手番を実行中に戻さない）、時刻だけを残す。
-    // その前の確認待ちが後から届いても、もう答えが出ているので反映しない
-    const waiting = (then: string, otherwise: string) => `CASE WHEN state = 'waiting' THEN ${then} ELSE ${otherwise} END`
+    // 開始のあとに入力や確認待ちより先に再開が届くことがある。終了や失敗のあとに遅れて届いた再開では、手番を実行中に戻さない
+    const resumes = (then: string, otherwise: string) => `CASE WHEN state = 'waiting' OR event = 'start' THEN ${then} ELSE ${otherwise} END`
     writes.push(
       // 行がまだ無いとき（その前の出来事が届いていない）も、同じように時刻を残す
       absent('SELECT ?1, ?2, ?3, NULL WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)', event.session_id, at, seq),
       db
         .prepare(
-          `UPDATE sessions SET state = ${waiting('?3', 'state')}, since = ${waiting('?4', 'since')}, updated_at = ?4, event_at = ?2, event_seq = ?8,
-             event_ids = ${addId('?5', '?2')}, event_id = ${waiting('?5', 'event_id')}, event = ${waiting('?6', 'event')},
-             unsent = ${waiting('?7', 'unsent')}
-           WHERE session_id = ?1 AND (event_at, event_seq) <= (?2, ?8) AND NOT ${seen('?5')} RETURNING session_id, state, unsent`,
+          `UPDATE sessions SET state = ${resumes('?3', 'state')}, since = ${resumes('?4', 'since')}, updated_at = ?4, event_at = ?2, event_seq = ?8,
+             event_ids = ${addId('?5', '?2')}, event_id = ${resumes('?5', 'event_id')}, event = ${resumes('?6', 'event')},
+             unsent = CASE WHEN state = 'waiting' THEN ?7 ELSE unsent END
+           WHERE session_id = ?1 AND (event_at, event_seq) <= (?2, ?8) AND NOT ${seen('?5')} ${fresh} RETURNING session_id, state, unsent`,
         )
-        .bind(event.session_id, at, state, now, id, event.event, clear, seq),
+        .bind(event.session_id, at, state, now, id, event.event, clear, seq, ...receipt),
     )
   } else {
     writes.push(
@@ -167,7 +171,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
           // ワークスペースの名前は、急いで送る出来事（本人が止めたとき）には付いてこない。そのときは前の名前を残す
           `INSERT INTO sessions (session_id, machine, agent, workspace, name, cwd, url, state, since, updated_at, event_at, event_id, event_ids, event, unsent, machine_color, event_seq)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, json_array(?11), ?12, ?13, ?15, ?16
-           WHERE NOT EXISTS (SELECT 1 FROM absent_sessions WHERE session_id = ?1 AND (event_at, event_seq) >= (?10, ?16))
+           WHERE NOT EXISTS (SELECT 1 FROM absent_sessions WHERE session_id = ?1 AND (event_at, event_seq) >= (?10, ?16)) ${fresh}
            ON CONFLICT(session_id) DO UPDATE SET
              machine = excluded.machine, machine_color = excluded.machine_color, agent = excluded.agent,
              workspace = COALESCE(excluded.workspace, sessions.workspace), name = excluded.name,
@@ -179,7 +183,7 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
            WHERE (excluded.event_at, excluded.event_seq) >= (sessions.event_at, sessions.event_seq) AND NOT ${seen('?11')}
            RETURNING session_id, state, unsent`,
         )
-        .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at, id, event.event, notice, clear, event.machine_color, seq),
+        .bind(event.session_id, event.machine, event.agent, event.workspace, event.name, event.cwd, event.url, state, now, at, id, event.event, notice, clear, event.machine_color, seq, ...receipt),
     )
   }
 
@@ -206,13 +210,13 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
     )
     removals.push(writes.length)
     writes.push(
-      db.prepare(`DELETE FROM sessions WHERE ${gone} RETURNING session_id`).bind(event.session_id, ...args),
+      db.prepare(`DELETE FROM sessions WHERE ${gone} ${fresh} RETURNING session_id`).bind(event.session_id, ...args, ...receipt),
       // 出来事は無いが生きているセッションが、古い行として消されないようにする
       db.prepare(`UPDATE sessions SET updated_at = ?1 WHERE ${current} AND updated_at < ?6
-                  AND session_id IN (SELECT value FROM json_each(?4))`).bind(now, ...args, now - KEEP_ALIVE_EVERY_MS),
-      db.prepare(`INSERT INTO alive_lists (machine, agent, taken_at) VALUES (?, ?, ?)
+                  AND session_id IN (SELECT value FROM json_each(?4)) ${fresh}`).bind(now, ...args, now - KEEP_ALIVE_EVERY_MS, ...receipt),
+      db.prepare(`INSERT INTO alive_lists (machine, agent, taken_at) SELECT ?, ?, ? WHERE true ${fresh}
                   ON CONFLICT(machine, agent) DO UPDATE SET taken_at = excluded.taken_at WHERE taken_at < excluded.taken_at`)
-        .bind(event.machine, agent, takenAt),
+        .bind(event.machine, agent, takenAt, ...receipt),
     )
   }
   const lists = Object.entries(event.alive ?? {})
@@ -220,6 +224,10 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
   // エージェントを送らない古いフックが作った行。どの一覧にも無ければ消す
   if (lists.length > 0) reconcile('', lists.flatMap(([, alive]) => alive))
 
+  if (untimed) {
+    writes.push(db.prepare('INSERT INTO untimed_events (session_id, event_id, received_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+      .bind(...receipt, now))
+  }
   const results = await db.batch(writes)
   type Shown = Pick<SessionRow, 'state' | 'agent' | 'workspace' | 'name' | 'cwd' | 'url' | 'machine' | 'machine_color'>
   const current = rowsOf<Shown>(results[0])[0] ?? null
@@ -277,9 +285,12 @@ export async function isPending(db: Database, { table, session_id, json }: Pendi
 }
 
 /** 送れたと分かっていない知らせ */
-export async function allPending(db: Database): Promise<Pending[]> {
+export async function allPending(db: Database, since: number): Promise<Pending[]> {
   const tables = ['sessions', 'absent_sessions'] as const
-  const found = await db.batch(tables.map((table) => db.prepare(`SELECT session_id, unsent AS json FROM ${table} WHERE unsent IS NOT NULL`)))
+  const found = await db.batch(tables.map((table) => {
+    const time = table === 'sessions' ? 'updated_at' : 'event_at'
+    return db.prepare(`SELECT session_id, unsent AS json FROM ${table} WHERE unsent IS NOT NULL AND ${time} >= ?`).bind(since)
+  }))
   return tables.flatMap((table, i) => rowsOf<{ session_id: string; json: string }>(found[i]).map((row) => ({ table, ...row })))
 }
 
@@ -289,6 +300,7 @@ const ABSENT_FOR_MS = 24 * 3600 * 1000
 /** 古くなった行を消す。出来事が届かなくなったセッションと、行の無いセッションの記録 */
 export const sweep = (db: Database, now: number, staleAfterMs: number): Promise<unknown> =>
   db.batch([
+    db.prepare('DELETE FROM untimed_events WHERE received_at < ?').bind(now - ABSENT_FOR_MS),
     db.prepare('DELETE FROM sessions WHERE updated_at < ?').bind(now - staleAfterMs),
     // まだ届いていない知らせがあれば、行と同じ長さまで残す
     db.prepare('DELETE FROM absent_sessions WHERE event_at < ?1 AND (unsent IS NULL OR event_at < ?2)').bind(now - ABSENT_FOR_MS, now - staleAfterMs),

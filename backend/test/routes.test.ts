@@ -261,3 +261,76 @@ test('見張りから外したマシンは、途絶えても通知しない', as
   await backend.cron()
   assert.deepEqual(backend.sent, [])
 })
+
+test('時計が進んだマシンの出来事や生存一覧で、時計を直したあとの確認待ちを妨げない', async (t) => {
+  const backend = start(t)
+  const at = Date.now()
+  const future = at + 60 * MIN
+  const fast = await backend.post('/v1/events', { ...wait, event: 'start', at: future })
+  const normal = await backend.post('/v1/events', { ...wait, at })
+  assert.deepEqual([fast.status, normal.body.applied], [400, true])
+  const list = await backend.post('/v1/events', { ...wait, session_id: 'other', at, alive_at: future, alive: { claude: [] } })
+  assert.equal(list.status, 400)
+  assert.equal((await backend.get('/v1/sessions')).body.sessions[0].state, 'waiting')
+})
+
+test('不正な ID の混じった生存一覧で、ほかのセッションを消さない', async (t) => {
+  const backend = start(t)
+  await backend.post('/v1/events', wait)
+  await backend.post('/v1/events', { ...wait, event: 'prompt', at: 20, session_id: 'other', alive: { claude: ['s1:typo', 'other'], codex: [] } })
+  assert.equal((await backend.get('/v1/sessions')).body.sessions.length, 2)
+})
+
+test('長すぎるマシン名を切って別のマシンとして登録しない', async (t) => {
+  const backend = start(t)
+  const machine = 'x'.repeat(81)
+  for (const path of ['/v1/events', '/v1/help', '/v1/note', '/v1/heartbeat']) {
+    assert.equal((await backend.post(path, { ...wait, machine })).status, 400, path)
+  }
+  assert.equal((await backend.request('DELETE', '/v1/heartbeat/' + machine)).status, 400)
+  assert.deepEqual(backend.db.query('SELECT machine FROM heartbeats'), [])
+  assert.equal((await backend.post('/v1/heartbeat', { machine: machine.slice(1) })).status, 200)
+  assert.equal((await backend.request('DELETE', '/v1/heartbeat/' + machine.slice(1))).body.removed, true)
+})
+
+test('90% と 100% の通知が重なって両方とも送れなければ、次の 95% で通知する', async (t) => {
+  const backend = start(t)
+  let refuse = () => {}
+  backend.fcm = () => new Promise((resolve) => (refuse = () => resolve(failure(400))))
+  const first = backend.post('/v1/usage', usage(91))
+  while (!backend.sent.length) await new Promise(setImmediate)
+  const second = backend.post('/v1/usage', usage(100))
+  const refuseFirst = refuse
+  while (backend.sent.length < 2) await new Promise(setImmediate)
+  refuseFirst()
+  assert.equal((await first).body.notified, 0)
+  refuse()
+  assert.equal((await second).body.notified, 0)
+  backend.fcm = ok
+  assert.equal((await backend.post('/v1/usage', usage(95))).body.notified, 1)
+})
+
+test('リセット時刻の分からない枠に古い数字が届いても通知を繰り返さない', async (t) => {
+  const backend = start(t)
+  const post = (updated_at: number, used: number) =>
+    backend.post('/v1/usage', { accounts: [{ name: 'claude', updated_at, windows: [{ label: '5h', used }] }] })
+  await post(300, 91)
+  await post(200, 10)
+  const saved = (await backend.get('/v1/usage')).body.accounts[0]
+  assert.deepEqual([saved.updated_at, (await post(330, 93)).body.notified], [300, 0])
+  await Promise.all([post(500, 94), post(400, 95)])
+  assert.equal((await backend.get('/v1/usage')).body.accounts[0].updated_at, 500)
+})
+
+test('同じミリ秒に続けて送る呼び出しと利用枠にも、端末で順序と再配信を見分けられる値を付ける', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const backend = start(t)
+  for (const message of ['A', 'B']) await backend.post('/v1/help', { ...wait, message })
+  for (const used of [91, 100]) await backend.post('/v1/usage', usage(used))
+  for (const i of [0, 2]) {
+    const first = backend.sent[i]!.data
+    const second = backend.sent[i + 1]!.data
+    assert.ok(first.event_id && second.event_id && first.event_id !== second.event_id)
+    assert.ok(Number(second.at) > Number(first.at) || (first.at === second.at && Number(second.seq) > Number(first.seq)))
+  }
+})

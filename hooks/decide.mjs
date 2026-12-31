@@ -28,12 +28,13 @@ export function afterAnswer({ taken, left, idle, ended = false }) {
   const remaining = left.findLast(asking)
   if (!remaining && ended) return null
   // 答えは出ているので、次に動いたのがどのツールでも送り直す
-  if (!remaining) return { event: idle ? 'stop' : 'resume', restore: { actor: null, tool: '', resend: true, message: last.message } }
+  const restore = { actor: null, tool: '', resend: true, message: last.message }
+  if (!remaining) return { event: idle ? 'stop' : 'resume', restore }
   // 本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで、確認待ちのままにする。
   // 通知に出ているのは、最後に届いた待ちの本文。それに答えが出たときだけ、残っている待ちの本文で出し直す
   // （先に届いたほうに答えが出たのなら、通知はもう残っている待ちのもの）
-  if (remaining.file > last.file || !remaining.message || remaining.message === last.message) return null
-  return { event: 'wait', message: remaining.message }
+  if (remaining.file > last.file || remaining.message === last.message) return null
+  return { event: 'wait', message: remaining.message, restore }
 }
 
 /**
@@ -55,10 +56,9 @@ export function afterTurn({ event, before, left, keeps, startedAt, now, supersed
   // 片付けているあいだにできた待ちは、書いたフックが知らせる
   const kept = waited.find((w) => w.file === newest.file && keeps(w))
   if (!kept) return null
-  if (kept.untilPrompt) {
-    // 質問のすぐあとに終わった手番は、質問の通知が出たばかりなので、何も送らない。
+  if (kept.untilPrompt && startedAt - kept.at >= STILL_ASKING_MS) {
     // 質問のあとも作業を続けてから終わった手番は、終わったことが分かるように、最後の発言を本文にして確認待ちを送り直す
-    return startedAt - kept.at < STILL_ASKING_MS ? null : { event: 'wait', at: now, message: message || kept.message }
+    return { event: 'wait', at: now, message: message || kept.message }
   }
   // 通知に出ているのが、いま片付けた待ちのときだけ、残っている待ちの本文で出し直す
   return kept.file === waited.at(-1).file ? null : { event: 'wait', at: now, message: kept.message }

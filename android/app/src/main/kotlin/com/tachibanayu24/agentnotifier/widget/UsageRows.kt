@@ -29,6 +29,9 @@ data class UsageAccountRow(
     val label: String? get() = usageLabel(title.lowercase())
 }
 
+/** Glance の Column に入る子は 10 個まで。契約が持つ最大 12 枠を省略せずに並べる */
+internal fun UsageAccountRow.windowColumns() = windows.chunked(10)
+
 /** 契約の名前の始まりと、エージェントの対応。`claude-work` のように、名前の後ろに区別が付くことがある */
 private val USAGE_AGENTS = listOf("claude" to "claude", "codex" to "codex", "antigravity" to "agy")
 
@@ -91,12 +94,14 @@ private const val DAY_MS = 24 * HOUR_MS
 /** `5h`、`7d`、`30m` を長さ（ミリ秒）に直す。読めなければ null */
 fun spanMs(label: String): Long? {
     val amount = label.dropLast(1).toLongOrNull() ?: return null
-    return when (label.last()) {
-        'm' -> amount * MINUTE_MS
-        'h' -> amount * HOUR_MS
-        'd' -> amount * DAY_MS
-        else -> null
+    val unit = when (label.last()) {
+        'm' -> MINUTE_MS
+        'h' -> HOUR_MS
+        'd' -> DAY_MS
+        else -> return null
     }
+    // 乗算で桁があふれた期間や長さ 0 の枠は、予測の分母に使えない
+    return if (amount in 1..Long.MAX_VALUE / unit) amount * unit else null
 }
 
 /** 残り時間を `12m`、`4h59`、`5d10h` のように出す */
@@ -125,7 +130,7 @@ fun forecast(window: UsageWindow, now: Long): Int? {
     val span = spanMs(window.label) ?: return null
     val resetsAt = window.resetsAt ?: return null
     val elapsed = span - (resetsAt - now)
-    if (elapsed < span / 20 || elapsed > span) return null
+    if (elapsed <= 0 || elapsed < span / 20 || elapsed > span) return null
     val projected = (window.used * span / elapsed).roundToInt()
     return projected.takeIf { it > 100 }
 }

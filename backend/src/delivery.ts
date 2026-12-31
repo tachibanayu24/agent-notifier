@@ -13,6 +13,16 @@ const D1_RETRY_MS = 10_000
 
 const read = (pending: Pending) => JSON.parse(pending.json) as Unsent
 
+/** 呼び出しと利用枠にはフックの時刻が無いので、バックエンドで順序を決める。再送には最初に決めた値を使う */
+export async function notificationOrder(db: D1Database, now: number) {
+  const order = await db.prepare(
+    `UPDATE notification_clock SET at = MAX(at, ?1), seq = CASE WHEN at >= ?1 THEN seq + 1 ELSE 1 END
+     WHERE id = 1 RETURNING at, seq`,
+  ).bind(now).first<{ at: number; seq: number }>()
+  if (!order) throw new Error('missing notification clock')
+  return { at: String(order.at), seq: String(order.seq) }
+}
+
 /** 利用枠とハートビートの通知も、処理が途中で止まったら見回りで送れるように、送る前に残す */
 export function pendingAlert(notification: Notification, now: number) {
   return { data: { type: 'notify', ...notification }, not_before: now + SENDING_MS }
@@ -67,8 +77,8 @@ export async function refreshWidgets(env: PushEnv, data: Record<string, string>,
 }
 
 /** 送れたと分かっていない知らせを送る。Cron Trigger から呼ばれる */
-export async function deliverPending(env: PushEnv): Promise<void> {
-  for (const pending of await allPending(env.DB)) {
+export async function deliverPending(env: PushEnv, since: number): Promise<void> {
+  for (const pending of await allPending(env.DB, since)) {
     const unsent = read(pending)
     if (Date.now() < unsent.not_before) continue
     try {

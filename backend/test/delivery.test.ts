@@ -86,7 +86,7 @@ test('確認待ちを消す知らせは、届くまで見回りで送り直す',
 })
 
 test('終わったセッションと、落ちていたセッションの確認待ちを消す知らせも、届くまで送り直す', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
   const backend = start(t)
   await backend.post('/v1/events', event('wait', 100))
   await backend.post('/v1/events', event('wait', 101, { session_id: 'dead' }))
@@ -141,7 +141,7 @@ test('古い再開が遅れて届いても、終わった手番を実行中に�
 })
 
 test('長く空けるように指定された知らせを、同じセッションがまた落ちたときに、すぐ送らない', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
   const backend = start(t)
   await backend.post('/v1/events', event('wait', 100, { session_id: 'dead' }))
   await backend.settle()
@@ -296,9 +296,12 @@ test('利用枠の再送時にリセットまでの残り時間を計算し直�
     { label: '7d', used: 100, resets_at: NOW + 2 * 3600_000 },
   ] }] })
   backend.fcm = ok
+  const order = () => backend.sent.map(({ data }) => [data.at, data.seq, data.event_id])
+  const original = order()
   backend.sent.length = 0
   t.mock.timers.setTime(NOW + 3600_000)
   await backend.cron()
+  assert.deepEqual(order(), original)
   assert.deepEqual(Object.fromEntries(backend.sent.map((m) => [m.data.title, m.data.body])), {
     '[90%] claude 5h': 'リセットまで 1 時間',
     '[100%] claude 7d': '枠を使い切りました。リセットまで 1 時間',
@@ -373,4 +376,17 @@ test('途絶えの送信が中断され、次の見回りで端末が無くて�
   await backend.post('/v1/devices/register', { device_id: 'phone', fcm_token: 'phone' })
   await nextCron(t, backend)
   assert.deepEqual(backend.sent.map((m) => m.data.title), ['[DOWN] mini'])
+})
+
+test('一覧を取りに来なくても、見回りで期限切れの確認待ちを消し、送り直さない', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
+  const backend = start(t)
+  backend.fcm = () => failure(429)
+  await backend.post('/v1/events', event('wait', NOW))
+  await backend.settle()
+  t.mock.timers.setTime(NOW + 8 * 24 * 3600_000)
+  backend.fcm = ok
+  await backend.cron()
+  assert.equal(backend.sent.length, 1)
+  assert.deepEqual(backend.db.query('SELECT session_id FROM sessions'), [])
 })
