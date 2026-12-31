@@ -26,7 +26,7 @@ export interface Claimed {
 export async function claimAlerts(db: D1Database, accounts: UsageAccount[], now: number): Promise<Claimed | null> {
   for (let i = 0; i < ATTEMPTS; i++) {
     const current = await db.prepare('SELECT accounts, alerted FROM usage WHERE id = 1').first<{ accounts: string; alerted: string }>()
-    const latest = latestUsage(current ? JSON.parse(current.accounts) : [], accounts)
+    const latest = latestUsage(current ? JSON.parse(current.accounts) : [], accounts, now)
     const json = JSON.stringify(latest)
     const before = current ? (JSON.parse(current.alerted) as Alerted) : {}
     const { alerts, alerted } = usageAlerts(before, latest, now)

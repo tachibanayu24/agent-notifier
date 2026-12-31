@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { bearerAuth } from './auth.ts'
 import { deliver, deliverPending, notificationOrder, pendingAlert, refreshWidgets, retryFor, type PendingAlert } from './delivery.ts'
-import { CALLS, callNotification, hasFutureTime, machineName, notificationFor, orderSessions, parseEvent, parseCall } from './events.ts'
+import { CALLS, callNotification, hasFutureTime, isTooFarAhead, machineName, notificationFor, orderSessions, parseEvent, parseCall } from './events.ts'
 import { downNotification, overdue, parseHeartbeat, upNotification, type MachineRow } from './heartbeat.ts'
 import { messageOf, refreshData, syncData } from './messages.ts'
 import { notify, push, type PushEnv } from './push.ts'
@@ -101,8 +101,9 @@ app.get('/v1/sessions', async (c) => {
 
 app.post('/v1/usage', async (c) => {
   const accounts = parseUsage(await c.req.json().catch(() => null))
-  if (!accounts) return c.json({ error: 'invalid usage' }, 400)
-  const claimed = await claimAlerts(c.env.DB, accounts, Date.now())
+  const now = Date.now()
+  if (!accounts || accounts.some((a) => isTooFarAhead(a.updated_at, now))) return c.json({ error: 'invalid usage' }, 400)
+  const claimed = await claimAlerts(c.env.DB, accounts, now)
   if (!claimed) return c.json({ error: 'usage is being updated' }, 503)
   const notified = await deliverAlerts(c.env, claimed)
   return c.json({ ok: true, changed: claimed.changed, notified })

@@ -221,8 +221,8 @@ export async function applyEvent(db: Database, event: HookEvent, now: number, no
   }
   const lists = Object.entries(event.alive ?? {})
   for (const [agent, alive] of lists) reconcile(agent, alive)
-  // エージェントを送らない古いフックが作った行。どの一覧にも無ければ消す
-  if (lists.length > 0) reconcile('', lists.flatMap(([, alive]) => alive))
+  // エージェントを送らない古いフックが作った行は、届いた一覧がすべて有効で、どの一覧にも無ければ消す
+  if (lists.length > 0 && !event.alive_incomplete) reconcile('', lists.flatMap(([, alive]) => alive))
 
   if (untimed) {
     writes.push(db.prepare('INSERT INTO untimed_events (session_id, event_id, received_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')

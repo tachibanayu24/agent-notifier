@@ -1,6 +1,7 @@
 // 契約ごとの利用枠。PC が集めたものを受け取り、ウィジェットへそのまま渡す。残りが少なくなったら通知に直す。副作用を持たない。
 
 import type { PendingAlert } from './delivery.ts'
+import { isTooFarAhead } from './events.ts'
 import { span, type Notification } from './notification.ts'
 
 export interface UsageWindow {
@@ -73,10 +74,11 @@ export function parseUsage(body: unknown): UsageAccount[] | null {
 }
 
 /** 古い数字が遅れて届いても、同じ POST に含まれるほかの契約の新しい数字は反映する */
-export function latestUsage(saved: UsageAccount[], accounts: UsageAccount[]): UsageAccount[] {
+export function latestUsage(saved: UsageAccount[], accounts: UsageAccount[], now: number): UsageAccount[] {
   return accounts.map((account) => {
     const old = saved.find((a) => a.name === account.name)
-    return old?.updated_at !== undefined && account.updated_at !== undefined && account.updated_at < old.updated_at ? old : account
+    if (old?.updated_at === undefined || account.updated_at === undefined || isTooFarAhead(old.updated_at, now)) return account
+    return account.updated_at < old.updated_at ? old : account
   })
 }
 

@@ -4,7 +4,9 @@ import { failure, ok, start } from './worker.ts'
 
 const MIN = 60_000
 const wait = { machine: 'MacBook', agent: 'claude', session_id: 's1', event: 'wait', at: 10, cwd: '/x/factory', message: '許可が要ります' }
-const usage = (used: number) => ({ accounts: [{ name: 'claude', windows: [{ label: '5h', used, resets_at: Date.now() + 60 * MIN }] }] })
+const usage = (used: number, updated_at?: number) => ({
+  accounts: [{ name: 'claude', updated_at, windows: [{ label: '5h', used, resets_at: Date.now() + 60 * MIN }] }],
+})
 
 test('共有シークレットが無い、違うときは、何も読ませず、書かせない', async (t) => {
   const backend = start(t)
@@ -281,6 +283,17 @@ test('不正な ID の混じった生存一覧で、ほかのセッションを�
   assert.equal((await backend.get('/v1/sessions')).body.sessions.length, 2)
 })
 
+test('不正な生存一覧を除外したら、エージェント不明の行を残し、正常な一覧の行だけを照合する', async (t) => {
+  const backend = start(t)
+  const prompt = { ...wait, event: 'prompt' }
+  await backend.post('/v1/events', { ...prompt, agent: null })
+  await backend.post('/v1/events', { ...prompt, agent: null, session_id: 's2' })
+  await backend.post('/v1/events', { ...prompt, agent: 'codex', session_id: 'gone' })
+  await backend.post('/v1/events', { ...prompt, session_id: 'other', at: 20, alive: { claude: ['s1', 'bad:id'], codex: [] } })
+  const sessions = (await backend.get('/v1/sessions')).body.sessions
+  assert.deepEqual(sessions.map((s: { session_id: string }) => s.session_id).sort(), ['other', 's1', 's2'])
+})
+
 test('長すぎるマシン名を切って別のマシンとして登録しない', async (t) => {
   const backend = start(t)
   const machine = 'x'.repeat(81)
@@ -308,6 +321,28 @@ test('90% と 100% の通知が重なって両方とも送れなければ、次�
   assert.equal((await second).body.notified, 0)
   backend.fcm = ok
   assert.equal((await backend.post('/v1/usage', usage(95))).body.notified, 1)
+})
+
+test('利用枠の取得時刻が 1 分を超えて進んでいたら拒否し、時計を直したあとの 100% を通知する', async (t) => {
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const backend = start(t)
+  const fast = await backend.post('/v1/usage', usage(10, now + 24 * 60 * MIN))
+  const normal = await backend.post('/v1/usage', usage(100, now))
+  const saved = (await backend.get('/v1/usage')).body.accounts[0]
+  assert.deepEqual([fast.status, saved.windows[0].used, normal.body.notified], [400, 100, 1])
+  assert.equal((await backend.post('/v1/usage', usage(100, now + MIN))).status, 200)
+  assert.equal((await backend.post('/v1/usage', usage(100, now + MIN + 1))).status, 400)
+})
+
+test('保存済みの利用枠の取得時刻が 1 日先でも、正常な更新で 100% を保存して通知する', async (t) => {
+  const backend = start(t)
+  const now = Date.now()
+  const old = usage(10, now + 24 * 60 * MIN)
+  backend.db.query('INSERT INTO usage (id, accounts, updated_at) VALUES (1, ?, ?)', JSON.stringify(old.accounts), now)
+  const normal = await backend.post('/v1/usage', usage(100, now))
+  const saved = (await backend.get('/v1/usage')).body.accounts[0]
+  assert.deepEqual([saved.updated_at, saved.windows[0].used, normal.body.notified], [now, 100, 1])
 })
 
 test('リセット時刻の分からない枠に古い数字が届いても通知を繰り返さない', async (t) => {
