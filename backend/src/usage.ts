@@ -1,8 +1,8 @@
 // 契約ごとの利用枠。PC が集めたものを受け取り、ウィジェットへそのまま渡す。残りが少なくなったら通知に直す。副作用を持たない。
 
 import type { PendingAlert } from './delivery.ts'
-import { isTooFarAhead } from './events.ts'
-import { span, type Notification } from './notification.ts'
+import { clip, isTooFarAhead } from './events.ts'
+import { notificationKey, span, type Notification } from './notification.ts'
 
 export interface UsageWindow {
   /** 枠の長さ。`5h`、`7d` など */
@@ -30,7 +30,7 @@ const MAX_ACCOUNTS = 12
 const MAX_ITEMS = 12
 
 const text = (value: unknown): string | null =>
-  typeof value === 'string' && value.length > 0 ? value.slice(0, 80) : null
+  typeof value === 'string' && value.length > 0 ? clip(value, 80) : null
 const number = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null
 const list = (value: unknown): Record<string, unknown>[] =>
@@ -112,7 +112,8 @@ export function usageBody({ level, resets_at }: Threshold, now: number): string 
   return [level >= EXHAUSTED ? '枠を使い切りました' : null, left].filter(Boolean).join('。') || `${level}% を使いました`
 }
 
-const windowKey = (account: string, w: UsageWindow) => [account, w.label, w.scope].filter(Boolean).join(':')
+const windowKey = (account: string, w: UsageWindow) =>
+  w.scope ? notificationKey(account, w.label, w.scope) : notificationKey(account, w.label)
 
 /** 前に通知したときから、枠がリセットされたか。 */
 function renewed(before: Alerted[string], w: UsageWindow): boolean {

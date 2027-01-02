@@ -6,6 +6,16 @@ import org.junit.Test
 
 class SessionsJsonTest {
     @Test
+    fun onlyOpensAsciiHttpsUrlsWithAHostWithin500Characters() {
+        val prefix = "https://example.test/"
+        val limit = prefix.padEnd(500, 'a')
+        assertEquals(limit, httpsUrl(limit))
+        for (url in listOf("https://", "https:///", "https:///x", "https://?x", "https://:443", "${prefix}あ", "${limit}a")) {
+            assertNull(url, httpsUrl(url))
+        }
+    }
+
+    @Test
     fun parsesAllFields() {
         val res = SessionsJson.parse(
             """

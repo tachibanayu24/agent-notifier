@@ -90,7 +90,7 @@ Notifications, event history and list rows use the machine name, agent and sessi
 
 FCM doesn't guarantee order and can deliver a message twice, so both look at the time (`at`) and the ID (`event_id`) of the event.
 
-- The last event applied is remembered per session (`EventTimes`). A message about an earlier event, or about one already applied, neither posts nor removes that session's notifications.
+- `EventTimes` keeps the latest event for each of the 200 most recent keys. Session events, help requests, usage windows and machine alerts share this limit. While a key is in the history, the app ignores older events and duplicates for that key. After eviction, a duplicate can post a notification again.
 - When removing a `wait`, one that was posted by an event later than the removing message stays.
 - The `wait` of a session in `ended` (it left the list) is removed by any message.
 - When the list is reloaded, a `wait` that was shown before the request is removed if its session is no longer in the list or has `notice` false, in case the message that removes it never arrived. With a backend that doesn't send `notice`, only the waits of running sessions are removed.

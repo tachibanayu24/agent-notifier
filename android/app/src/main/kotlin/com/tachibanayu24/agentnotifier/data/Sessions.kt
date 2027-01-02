@@ -1,5 +1,7 @@
 package com.tachibanayu24.agentnotifier.data
 
+import java.net.URI
+import java.net.URISyntaxException
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -67,7 +69,15 @@ internal object SessionStateSerializer : KSerializer<SessionState> {
 }
 
 /** 開いてよい URL。https だけを通す。通知や一覧から、ほかのアプリの画面や端末の中のファイルを開かせない */
-fun httpsUrl(url: String?): String? = url?.takeIf { it.startsWith("https://") && it.none(Char::isWhitespace) }
+fun httpsUrl(url: String?): String? {
+    if (url == null || url.length > 500 || !url.startsWith("https://") || url.any { it !in '!'..'~' }) return null
+    return try {
+        val uri = URI(url)
+        url.takeIf { !uri.host.isNullOrEmpty() && uri.port <= 65535 }
+    } catch (_: URISyntaxException) {
+        null
+    }
+}
 
 object SessionsJson {
     val codec = Json { ignoreUnknownKeys = true }

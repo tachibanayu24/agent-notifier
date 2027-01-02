@@ -536,7 +536,17 @@ test('送り先は、https か、このマシン自身だけ', () => {
   // 共有シークレットを平文で流さない
   assert.equal(url('http://example.workers.dev'), null)
   assert.equal(url('http://localhost.example.com'), null)
+  assert.equal(url('http://127.1'), null)
   assert.equal(url(''), null)
+})
+
+test('送り先にはホストが必要で、API のパスがクエリやフラグメントに入る URL は使わない', () => {
+  const url = (value) => backendUrl({ AGENT_NOTIFIER_BACKEND_URL: value })
+  assert.equal(url('https://example.test/api/'), 'https://example.test/api')
+  assert.equal(url('http://[::1]:8787/'), 'http://[::1]:8787')
+  for (const invalid of ['https:///x', 'https://:443', 'https://a b', 'https://a:99999', 'https://u@a', 'https://a/?x', 'https://a/#', 'http://localhost/api?q']) {
+    assert.equal(url(invalid), null, invalid)
+  }
 })
 
 test('通知の本文を、絵文字の途中で切らない', () => {

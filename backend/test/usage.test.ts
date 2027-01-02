@@ -17,6 +17,14 @@ test('契約と枠を、決まった形にそろえる', () => {
   assert.deepEqual(parseUsage({ accounts: [claude] }), [claude])
 })
 
+test('利用枠の文字列を絵文字の途中で切らない', () => {
+  const name = 'a'.repeat(79)
+  const accounts = [{ name: name + '😀', plan: name.slice(1) + '😀' }]
+  const account = parseUsage({ accounts })![0]!
+  assert.equal(account.name, name)
+  assert.equal(account.plan, accounts[0]!.plan)
+})
+
 test('省かれた項目は null や空にそろえる', () => {
   assert.deepEqual(parseUsage({ accounts: [{ name: 'codex', windows: [{ label: '7d', used: 16 }] }] }), [
     { name: 'codex', plan: null, windows: [{ label: '7d', scope: null, used: 16, resets_at: null }], extras: [] },
@@ -79,6 +87,17 @@ test('枠が残り少なくなったときと、使い切ったときに通知�
     { kind: 'wait', title: '[100%] claude 5h', body: '枠を使い切りました。リセットまで 2 時間', url: '', session_id: 'usage:claude:5h' },
   ])
   assert.deepEqual(usageAlerts({}, one(89), at).alerts, [])
+})
+
+test('契約名や枠に区切り文字があっても通知と通知済みの記録を分ける', () => {
+  const accounts = parseUsage({ accounts: [
+    { name: 'x:5h', windows: [{ label: '7d', used: 91 }] },
+    { name: 'x%3A5h', windows: [{ label: '7d', used: 91 }] },
+    { name: 'x', windows: [{ label: '5h', scope: '7d', used: 91 }, { label: '5h:7d', used: 91 }] },
+  ] })!
+  const { alerts, alerted } = usageAlerts({}, accounts, at)
+  assert.equal(new Set(alerts.map((n) => n.session_id)).size, 4)
+  assert.deepEqual(usageAlerts(alerted, accounts, at).alerts, [])
 })
 
 test('同じ枠では、しきい値ごとに 1 回だけ通知する', () => {

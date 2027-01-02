@@ -6,7 +6,7 @@ import android.content.Context
 internal val FcmEvent.orderKey: String
     get() = if (this is FcmEvent.Notify && kind == NotifyKind.Help) "help:$key" else key
 
-/** 覚えておくセッションの数。これを超えたら、古いものから忘れる */
+/** セッション、呼び出し、利用枠、マシンを合わせて覚えておくキーの数。これを超えたら古いものから忘れる */
 const val EVENT_TIMES_LIMIT = 200
 
 /**

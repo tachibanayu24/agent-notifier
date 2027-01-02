@@ -18,6 +18,8 @@ Two scripts for the agents (Claude Code, Codex, Antigravity). They need only Nod
     AGENT_NOTIFIER_MACHINE_COLOR=#f5a9c8
     ```
 
+    Use an HTTPS base URL with a host and an optional path. Leave out credentials, query strings and fragments. For local testing, HTTP also works on `localhost`, `127.0.0.1` and `[::1]`.
+
     Give each machine a distinct, stable name. The hook keeps waits, turns and live sessions separate by machine name, agent and session ID. Changing the machine name creates a separate identity, even with the same home directory.
 
 2. **Claude Code.** Add these 11 hooks to `hooks` in `~/.claude/settings.json`. Change the path to where you put the repository.
