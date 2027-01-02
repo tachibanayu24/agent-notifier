@@ -76,7 +76,7 @@ The key is `(machine, agent, session_id)` for state, ordering, retries and notif
 - `at` is when the event happened on the hook's side, in milliseconds. Events of a session are applied in this order, not the order they arrive, and older ones are dropped (`applied` is false). Without it, the time of arrival is used and the backend keeps the event ID for a day to recognize retries. The backend rejects events with `at` or `alive_at` more than one minute ahead of its clock. The time of an event that arrives for a session with no row (ended, removed from the list, or not created yet) is kept in `absent_sessions` for a day, and no row is created from an earlier event.
 - `alive` lists, per agent, the IDs of the sessions alive on the machine. For each agent present, rows that aren't in the list and have only received events earlier than `at` are removed. An invalid session ID discards that agent's entire list. Leave out an agent whose list isn't known.
 - `session_id` holds letters, digits, `_` and `-` only (rejected otherwise), so that it can't collide with the keys of other notifications (`machine:…`, `usage:…`).
-- `url` is accepted only when it starts with `https://` and is ASCII.
+- `url` must be an HTTPS URL with a host and only printable, non-space ASCII characters.
 - The list includes sessions last updated exactly seven days ago. The list and the five-minute sweep remove older rows. The sweep skips expired messages.
 - `machine_color` is the color that stands for the machine, as `#rrggbb` (optional; anything else is ignored). The app and the widget paint the machine's label with it.
 - Length limits: `machine` 80 and `session_id` 200 (rejected beyond that), `workspace` and `name` 120, `cwd` 1000, `url` 500 characters.
@@ -140,6 +140,10 @@ The `kind` of a `notify` is `done` (finished), `wait` (needs you, or the agent t
 | `📣 [NOTE]` | `wait` | `note:<random ID>`, different for each one, so that a note replaces nothing |
 | `[DOWN]`, `[UP]` | `wait`, `done` | `machine:<machine>` |
 | `[90%]`, `[100%]` | `wait` | `usage:<account>:<label>`, with `:<scope>` when the window has one |
+
+If a component contains `:`, the key uses `help::` or `usage::` followed by a JSON array of the components. For example, `usage::["x:5h","7d"]` and `usage:x:5h:7d` identify different windows. The same distinction applies to the record of usage alerts in D1.
+
+When a usage report or a scheduled retry reads an older alert key, the backend uses the accounts saved alongside it to identify the window. It moves the threshold and any pending retry to the new key only if the match is unique and the new key has no record.
 
 ### Retries
 

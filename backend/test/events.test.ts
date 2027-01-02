@@ -147,6 +147,15 @@ test('開かせる URL は https だけを通す', () => {
   assert.equal(parseCall({ machine: 'm', cwd: '/x', message: '理由', url: 'file:///etc/passwd' })?.url, null)
 })
 
+test('開く URL にはホストが必要で、ASCII の 500 文字までを通す', () => {
+  const limit = 'https://example.test/'.padEnd(500, 'a')
+  assert.equal(parseEvent({ ...base, url: limit })?.url, limit)
+  for (const url of ['https://', 'https:///', 'https:///x', 'https://?x', 'https://:443', 'https://example.test/あ', limit + 'a']) {
+    assert.equal(parseEvent({ ...base, url })?.url, null, url)
+    assert.equal(parseCall({ ...base, url })?.url, null, url)
+  }
+})
+
 test('失敗で止まった手番は、短くても、対応が要るものとして知らせる', () => {
   assert.equal(stateAfter('fail'), 'idle')
   const got = notificationFor({ ...base, event: 'fail', message: 'API Error: 529', turn_seconds: 3 }, 1)
@@ -276,6 +285,12 @@ test('項目がどれも上限まで長くても、FCM の上限（4096 バイ�
   }
   // 日本語の URL は、1 文字が 3 バイトになる
   assert.equal(parseEvent({ ...raw, session_id: 's', url: 'https://example.com/あ' })?.url, null)
+})
+
+test('セッション外の呼び出しはマシン名やディレクトリに区切り文字があっても区別する', () => {
+  const key = (machine: string, cwd: string) => helpNotification({ ...help, machine, cwd, session_id: null }, 1).session_id
+  assert.notEqual(key('mini:/x', '/y'), key('mini', '/x:/y'))
+  assert.notEqual(key('mini:/x', '/y'), key('mini%3A/x', '/y'))
 })
 
 test('長いディレクトリからの呼び出しも、場所ごとに分ける', () => {

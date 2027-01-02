@@ -1,6 +1,6 @@
 // フックから届く出来事を、セッションの状態と通知に直す。副作用を持たない。
 
-import type { Notification } from './notification.ts'
+import { notificationKey, type Notification } from './notification.ts'
 
 export const EVENTS = ['start', 'prompt', 'wait', 'resume', 'stop', 'fail', 'end'] as const
 export type EventName = (typeof EVENTS)[number]
@@ -85,7 +85,13 @@ const color = (value: unknown): string | null =>
 /** 端末で開かせる URL。https だけを通す。FCM の上限に収まる長さか分かるように、ASCII の文字だけにする */
 const httpsUrl = (value: unknown): string | null => {
   const url = text(value, LIMITS.url)
-  return url !== null && /^https:\/\/[\x21-\x7e]+$/.test(url) ? url : null
+  // URL が https:///x のパスをホストに補正する前に除外する
+  if (!url || !/^https:\/\/(?!\/)[\x21-\x7e]+$/.test(url) || url.includes('\\')) return null
+  try {
+    return new URL(url).hostname ? url : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -272,7 +278,7 @@ export function callNotification(call: CallName, c: CallRequest, machineCount: n
     title: titleFor(call, c, machineCount),
     body: cut(c.message),
     url: c.url ?? '',
-    session_id: call === 'help' ? (c.session_id ?? `help:${c.machine}:${placeOf(c.cwd)}`) : `note:${id}`,
+    session_id: call === 'help' ? (c.session_id ?? `help:${notificationKey(c.machine, placeOf(c.cwd))}`) : `note:${id}`,
     ...(call === 'help' && c.session_id ? { machine: c.machine } : {}),
     ...(c.agent === null ? {} : { agent: c.agent }),
   }

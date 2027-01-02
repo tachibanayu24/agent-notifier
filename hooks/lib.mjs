@@ -63,7 +63,16 @@ export const clip = (text, limit) => text.slice(0, limit).replace(/[\uD800-\uDBF
  */
 export function backendUrl(config) {
   const url = (config?.AGENT_NOTIFIER_BACKEND_URL ?? '').replace(/\/+$/, '')
-  return /^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url) ? url : null
+  // URL が余分なスラッシュや 127.1 のようなホスト名を補正する前に判定する
+  const local = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url)
+  if (!local && !/^https:\/\/[^/]/.test(url)) return null
+  if (/[\s\\?#]/.test(url)) return null
+  try {
+    const parsed = new URL(url)
+    return parsed.hostname && !parsed.username && !parsed.password ? url : null
+  } catch {
+    return null
+  }
 }
 
 /**

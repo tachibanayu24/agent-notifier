@@ -20,6 +20,11 @@ export interface Notification {
   event_id?: string
 }
 
+/** 各項目は空でないので、先頭の : で区切り文字を含む組だけを区別できる。通常のキーは通知済みの記録と同じにする */
+export function notificationKey(...parts: string[]): string {
+  return parts.some((part) => part.includes(':')) ? ':' + JSON.stringify(parts) : parts.join(':')
+}
+
 const UNITS: [number, string][] = [
   [24 * 3600_000, '日'],
   [3600_000, '時間'],

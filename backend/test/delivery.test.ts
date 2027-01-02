@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { parseUsage, type Alerted } from '../src/usage.ts'
 import { failure, ok, start } from './worker.ts'
 
 type Backend = ReturnType<typeof start>
@@ -255,6 +256,70 @@ for (const lost of ['削除済み', 'トークン無効']) {
     assert.deepEqual(backend.sent.map((m) => [m.token, m.data.title]), [['new', '[90%] claude 5h']])
   })
 }
+
+const usageWithColon = (used: number) => ({ accounts: [{ name: 'x:5h', windows: [{ label: '7d', used }] }] })
+const scoped = { name: 'x', windows: [{ label: '5h', scope: '7d', used: 90 }] }
+const newKey = ':["x:5h","7d"]'
+
+function saveLegacyUsage(backend: Backend, entry: Alerted[string]) {
+  backend.db.query('INSERT INTO usage (id, accounts, alerted, updated_at) VALUES (1, ?, ?, ?)',
+    JSON.stringify(parseUsage(usageWithColon(entry.level))), JSON.stringify({ 'x:5h:7d': entry }), NOW)
+}
+
+test('旧キーで通知済みの 90% は同じ POST で再通知せず、次の 100% だけを通知する', async (t) => {
+  const backend = start(t)
+  const entry = { level: 90, resets_at: null }
+  saveLegacyUsage(backend, entry)
+  assert.deepEqual((await backend.post('/v1/usage', usageWithColon(90))).body, { ok: true, changed: false, notified: 0 })
+  const [saved] = backend.db.query('SELECT alerted, updated_at FROM usage')
+  assert.deepEqual(JSON.parse(saved!.alerted), { [newKey]: entry })
+  assert.equal(saved!.updated_at, NOW)
+  await backend.post('/v1/usage', usageWithColon(100))
+  assert.deepEqual(backend.sent.map((m) => m.data.title), ['[100%] x:5h 7d'])
+})
+
+test('保存済みの枠の旧キーが新しい枠と衝突したら、新しい枠だけに通知する', async (t) => {
+  const backend = start(t)
+  saveLegacyUsage(backend, { level: 90, resets_at: null })
+  await backend.post('/v1/usage', { accounts: [...usageWithColon(90).accounts, scoped] })
+  assert.deepEqual(sent(backend), [['wait', 'usage:x:5h:7d']])
+})
+
+test('保存時に旧キーが衝突していたら、片方の枠が消えても移行先を推測しない', async (t) => {
+  const backend = start(t)
+  saveLegacyUsage(backend, { level: 90, resets_at: null })
+  const accounts = [...usageWithColon(90).accounts, { name: 'x', windows: [{ label: '5h:7d', used: 90 }] }]
+  backend.db.query('UPDATE usage SET accounts = ?', JSON.stringify(parseUsage({ accounts })))
+  await backend.post('/v1/usage', usageWithColon(80))
+  await backend.post('/v1/usage', usageWithColon(90))
+  assert.deepEqual(sent(backend), [['wait', `usage:${newKey}`]])
+})
+
+test('対象のある枠が一時的に消えても、その記録を別の枠の旧キーと取り違えない', async (t) => {
+  const backend = start(t)
+  await backend.post('/v1/usage', { accounts: [scoped] })
+  await backend.post('/v1/usage', usageWithColon(80))
+  await backend.post('/v1/usage', usageWithColon(90))
+  await backend.post('/v1/usage', { accounts: [scoped] })
+  assert.deepEqual(sent(backend), [['wait', 'usage:x:5h:7d'], ['wait', `usage:${newKey}`]])
+})
+
+test('POST より先に見回りが来たら、旧キーの再送先だけに新キーで送り、通知済みの 90% を復元する', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const backend = start(t, { devices: ['phone', 'tablet'] })
+  const previous = { level: 90, resets_at: null }
+  saveLegacyUsage(backend, {
+    level: 100, resets_at: null,
+    unsent: {
+      data: { type: 'notify', kind: 'wait', title: '[100%] x:5h 7d', body: '', url: '', session_id: 'usage:x:5h:7d', event_id: 'original' },
+      not_before: NOW, devices: ['phone'], previous,
+    },
+  })
+  backend.fcm = () => failure(404, 'UNREGISTERED')
+  await backend.cron()
+  assert.deepEqual(backend.sent.map(({ token, data }) => [token, data.session_id, data.event_id]), [['phone', `usage:${newKey}`, 'original']])
+  assert.deepEqual(JSON.parse(backend.db.query('SELECT alerted FROM usage')[0]!.alerted), { [newKey]: previous })
+})
 
 test('100% の再送先を失っても、通知済みの 90% は再通知しない', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW })
