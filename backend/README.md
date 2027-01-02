@@ -143,6 +143,8 @@ The `kind` of a `notify` is `done` (finished), `wait` (needs you, or the agent t
 
 If a component contains `:`, the key uses `help::` or `usage::` followed by a JSON array of the components. For example, `usage::["x:5h","7d"]` and `usage:x:5h:7d` identify different windows. The same distinction applies to the record of usage alerts in D1.
 
+When a usage report or a scheduled retry reads an older alert key, the backend uses the accounts saved alongside it to identify the window. It moves the threshold and any pending retry to the new key only if the match is unique and the new key has no record.
+
 ### Retries
 
 When FCM answers 429 or 5xx, or can't be reached, the message is sent again to the devices it didn't reach.

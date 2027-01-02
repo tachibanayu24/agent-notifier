@@ -4,7 +4,7 @@ import { notificationOrder, pendingAlert, retryFor } from './delivery.ts'
 import { messageOf } from './messages.ts'
 import { push, type PushEnv } from './push.ts'
 import { SENDING_MS } from './sessions.ts'
-import { hasReset, lastDelivered, latestUsage, usageAlerts, usageBody, withoutUnsent, type Alerted, type UsageAccount } from './usage.ts'
+import { hasReset, lastDelivered, latestUsage, readAlerted, usageAlerts, usageBody, withoutUnsent, type Alerted, type UsageAccount } from './usage.ts'
 
 /** 読んでから書くまでのあいだに、ほかの POST が記録を書き換えていたときに、読み直してやり直す回数 */
 const ATTEMPTS = 5
@@ -18,6 +18,13 @@ export interface Claimed {
   alerted: Alerted
 }
 
+async function readUsage(db: D1Database) {
+  const row = await db.prepare('SELECT accounts, alerted FROM usage WHERE id = 1').first<{ accounts: string; alerted: string }>()
+  if (!row) return null
+  const accounts = JSON.parse(row.accounts) as UsageAccount[]
+  return { row, accounts, alerted: readAlerted(row.alerted, accounts) }
+}
+
 /**
  * 利用枠を保存し、出す通知を通知済みとして記録する。
  * 記録は、読んだときから変わっていないときだけ書く。同時に届いた POST のうち、書けたものだけが通知する。
@@ -25,10 +32,10 @@ export interface Claimed {
  */
 export async function claimAlerts(db: D1Database, accounts: UsageAccount[], now: number): Promise<Claimed | null> {
   for (let i = 0; i < ATTEMPTS; i++) {
-    const current = await db.prepare('SELECT accounts, alerted FROM usage WHERE id = 1').first<{ accounts: string; alerted: string }>()
-    const latest = latestUsage(current ? JSON.parse(current.accounts) : [], accounts, now)
+    const current = await readUsage(db)
+    const latest = latestUsage(current?.accounts ?? [], accounts, now)
     const json = JSON.stringify(latest)
-    const before = current ? (JSON.parse(current.alerted) as Alerted) : {}
+    const before = current?.alerted ?? {}
     const { alerts, alerted } = usageAlerts(before, latest, now)
     const order = alerts.length ? await notificationOrder(db, now) : null
     const keys = alerts.map((alert) => {
@@ -36,10 +43,10 @@ export async function claimAlerts(db: D1Database, accounts: UsageAccount[], now:
       alerted[key]!.unsent = { ...pendingAlert({ ...alert, ...order, event_id: crypto.randomUUID() }, now), previous: lastDelivered(before[key]) }
       return key
     })
-    const changed = current?.accounts !== json
-    // 内容が変わっていなければ書かない。D1 の書き込みを増やさないため。
-    // 前に 1 台にも送れなかった通知があるときは、同じ内容でも、もう一度送る
-    if (!changed && alerts.length === 0) return { changed, keys, before, alerted }
+    const changed = current?.row.accounts !== json
+    const next = JSON.stringify(alerted)
+    // 利用枠が同じでも、通知済みのキーを移行したときは記録だけを書き換える
+    if (!changed && current?.row.alerted === next) return { changed, keys, before, alerted }
     const written = await db
       .prepare(
         `INSERT INTO usage (id, accounts, alerted, updated_at) VALUES (1, ?1, ?2, ?3)
@@ -47,7 +54,7 @@ export async function claimAlerts(db: D1Database, accounts: UsageAccount[], now:
            updated_at = CASE WHEN usage.accounts = excluded.accounts THEN usage.updated_at ELSE excluded.updated_at END
          WHERE usage.alerted = ?4 AND usage.accounts = ?5`,
       )
-      .bind(json, JSON.stringify(alerted), now, current?.alerted ?? '{}', current?.accounts ?? null)
+      .bind(json, next, now, current?.row.alerted ?? '{}', current?.row.accounts ?? null)
       .run()
     if (written.meta.changes > 0) return { changed, keys, before, alerted }
   }
@@ -90,9 +97,9 @@ export async function deliverAlerts(env: PushEnv, claimed: Claimed): Promise<num
 
 /** 見回りが重なっても、送り直せる時刻を先へ動かせたものだけが送る */
 export async function retryAlerts(env: PushEnv, now: number): Promise<void> {
-  const row = await env.DB.prepare('SELECT alerted FROM usage WHERE id = 1').first<{ alerted: string }>()
-  if (!row) return
-  const alerted = JSON.parse(row.alerted) as Alerted
+  const current = await readUsage(env.DB)
+  if (!current) return
+  const { row, alerted } = current
   const before: Alerted = {}
   const keys: string[] = []
   for (const [key, entry] of Object.entries(alerted)) {

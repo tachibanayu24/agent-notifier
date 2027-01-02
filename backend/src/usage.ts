@@ -99,7 +99,7 @@ type Threshold = { level: number; resets_at: number | null }
 type PendingUsage = PendingAlert & { delivered?: boolean; previous?: Threshold }
 
 /** 枠ごとの、通知済みのしきい値。同じ枠で通知を繰り返さないために持つ */
-export type Alerted = Record<string, Threshold & { unsent?: PendingUsage }>
+export type Alerted = Record<string, Threshold & { unsent?: PendingUsage; keyChecked?: true }>
 
 export function lastDelivered(entry: Alerted[string] | undefined): Threshold | undefined {
   if (!entry) return
@@ -112,8 +112,37 @@ export function usageBody({ level, resets_at }: Threshold, now: number): string 
   return [level >= EXHAUSTED ? '枠を使い切りました' : null, left].filter(Boolean).join('。') || `${level}% を使いました`
 }
 
-const windowKey = (account: string, w: UsageWindow) =>
-  w.scope ? notificationKey(account, w.label, w.scope) : notificationKey(account, w.label)
+const windowParts = (account: string, w: UsageWindow) => w.scope ? [account, w.label, w.scope] : [account, w.label]
+
+/** 旧キーは区切り文字を含む項目も : で連結していた。保存時の枠から移行先を一意に決められる記録だけを移す。 */
+export function readAlerted(json: string, saved: UsageAccount[]): Alerted {
+  const alerted = JSON.parse(json) as Alerted
+  const destinations = new Map<string, string | null>()
+  for (const account of saved) {
+    for (const w of account.windows) {
+      const parts = windowParts(account.name, w)
+      const old = parts.join(':')
+      const entry = alerted[old]
+      if (!entry || entry.keyChecked) continue
+      const key = notificationKey(...parts)
+      if (old === key && !w.scope) continue
+      const previous = destinations.get(old)
+      destinations.set(old, previous === undefined || previous === key ? key : null)
+    }
+  }
+  for (const [old, key] of destinations) {
+    const entry = alerted[old]!
+    // 通常の対象付きキーと移行先が曖昧なキーは残す。後で枠が消えても別の枠の旧キーと解釈し直さない。
+    if (!key || key === old || alerted[key]) {
+      entry.keyChecked = true
+      continue
+    }
+    if (entry.unsent) entry.unsent.data.session_id = `usage:${key}`
+    alerted[key] = entry
+    delete alerted[old]
+  }
+  return alerted
+}
 
 /** 前に通知したときから、枠がリセットされたか。 */
 function renewed(before: Alerted[string], w: UsageWindow): boolean {
@@ -136,7 +165,7 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
     for (const w of account.windows) {
       // リセットの時刻を過ぎた数字は、取り直せずに残っている前の枠のもの。新しい枠の通知には使わない
       if (hasReset(w.resets_at, now)) continue
-      const key = windowKey(account.name, w)
+      const key = notificationKey(...windowParts(account.name, w))
       const same = windows.get(key)
       if (!same || w.used > same.w.used || (w.used === same.w.used && (w.resets_at ?? 0) > (same.w.resets_at ?? 0))) windows.set(key, { account, w })
     }
@@ -154,7 +183,7 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
     next[key] = { level, resets_at: w.resets_at }
     alerts.push({
       kind: 'wait',
-      title: `[${level}%] ${[account.name, w.label, w.scope].filter(Boolean).join(' ')}`,
+      title: `[${level}%] ${windowParts(account.name, w).join(' ')}`,
       body: usageBody(next[key], now),
       url: '',
       session_id: `usage:${key}`,
@@ -179,7 +208,7 @@ export function withoutUnsent(before: Alerted, claimed: Alerted, current: Alerte
     if (!entry || entry.level !== claimed[key]?.level || JSON.stringify(entry.unsent) !== JSON.stringify(claimed[key]?.unsent)) continue
     // 直前のしきい値も送信中のまま失敗したなら、通知済みには戻さない
     const delivered = lastDelivered(before[key])
-    if (delivered) next[key] = delivered
+    if (delivered) next[key] = entry.keyChecked ? { ...delivered, keyChecked: true } : delivered
     else delete next[key]
   }
   return next
