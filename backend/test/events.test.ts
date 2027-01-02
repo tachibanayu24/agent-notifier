@@ -64,6 +64,14 @@ test('ワークスペースが無ければ、ディレクトリ名を題にす�
   assert.equal(notificationFor({ ...base, workspace: null }, 1)?.title, '[DONE] factory')
 })
 
+test('ワークスペース名が空白だけなら一覧と同じディレクトリ名を題にする', () => {
+  assert.equal(notificationFor({ ...base, workspace: '  \t', cwd: '/a/b/' }, 1)?.title, '[DONE] b')
+})
+
+test('ルートディレクトリでは一覧と同じ / を題にする', () => {
+  assert.equal(notificationFor({ ...base, workspace: null, cwd: '/' }, 2)?.title, '[DONE] / · MacBook')
+})
+
 test('マシンが 2 台以上あるときだけ、題にマシン名を付ける', () => {
   assert.equal(notificationFor(base, 2)?.title, '[DONE] Factory kitting · MacBook')
 })
@@ -73,6 +81,11 @@ test('長い本文は切り、空白をまとめる', () => {
   assert.equal(got?.body.length, 300)
   assert.ok(got?.body.endsWith('…'))
   assert.equal(notificationFor({ ...base, message: 'a\n\n  b' }, 1)?.body, 'a b')
+})
+
+test('出来事の本文は先頭の空白と改行を除いてから切り詰める', () => {
+  const event = parseEvent({ ...base, message: ' \n'.repeat(2000) + '終わりました' })!
+  assert.equal(notificationFor(event, 1)?.body, '終わりました')
 })
 
 test('Remote Control につながっていなければ、開く先は空', () => {
@@ -214,6 +227,12 @@ test('知らせは、確認待ちと同じ目立たせ方で出し、1 つずつ
 
 test('本人を呼ぶ通知の本文は、長ければ切る', () => {
   assert.equal(helpNotification({ ...help, message: 'あ'.repeat(400) }, 1).body.length, 300)
+})
+
+test('呼び出しの理由は先頭の空白と改行を除いてから切り詰める', () => {
+  const call = parseCall({ ...help, message: ' \n'.repeat(2000) + '許可が要ります' })
+  assert.ok(call)
+  assert.equal(helpNotification(call, 1).body, '許可が要ります')
 })
 
 test('呼ぶ内容は、マシン、場所、理由がそろっているものだけ受け取る', () => {

@@ -342,6 +342,16 @@ function configure(home, url) {
   writeFileSync(join(home, '.config/agent-notifier/env'), `AGENT_NOTIFIER_BACKEND_URL=${url}\nAGENT_NOTIFIER_SHARED_SECRET=s3cret\nAGENT_NOTIFIER_MACHINE=MacBook\n`)
 }
 
+test('確認待ちの送信と再送に使う本文は先頭の空白と改行を除いてから切り詰める', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  configure(tmp, `http://127.0.0.1:${port}`)
+  const message = ' \n'.repeat(500) + '許可が要ります'
+  await runHook(notice('permission_prompt', message), tmp)
+  assert.equal(received[0].body.message, '許可が要ります')
+  assert.equal(readWaiting(waitPath(tmp))[0].message, '許可が要ります')
+})
+
 test('手番の終わりを、設定にあるバックエンドへ送る', async (t) => {
   const { server, received, port } = await receiver()
   t.after(() => server.close())

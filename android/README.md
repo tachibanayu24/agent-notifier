@@ -27,7 +27,9 @@ AGENT_NOTIFIER_BACKEND_URL=https://<your backend's host>
 AGENT_NOTIFIER_SHARED_SECRET=<the same value as the backend's SHARED_SECRET>
 ```
 
-The `AGENT_NOTIFIER_*` values go into `BuildConfig` at build time and are copied to DataStore on first launch. If you leave them empty, enter them in the app's settings screen instead.
+The `AGENT_NOTIFIER_*` values go into `BuildConfig` at build time. The app copies them to DataStore only if no settings have been saved. If you leave them empty or a saved URL is invalid, enter the URL and shared secret in the app's settings screen.
+
+Use an HTTPS base URL with a host and an optional path, even for loopback addresses. Leave out credentials, query strings and fragments. The same checks apply to settings, saved URLs and build defaults.
 
 A build made with these values contains your shared secret. Don't hand the APK to anyone.
 

@@ -663,6 +663,8 @@ export const machineColor = (config) => (/^#[0-9a-f]{6}$/i.test(config.AGENT_NOT
 /** 通知の本文にする文字列の長さの上限。バックエンドでも切るが、長い発言をそのまま送らない */
 export const MESSAGE_LIMIT = 1000
 
+export const clipMessage = (message) => (typeof message === 'string' && clip(message.trimStart(), MESSAGE_LIMIT)) || null
+
 /**
  * 本人を呼ぶとき、本人に知らせるときにバックエンドへ送る内容。
  * `agent` は呼んだエージェント（agents/index.mjs の callingAgent）。エージェントの外から呼んだときは null。
@@ -677,7 +679,7 @@ export function buildCall(message, { agent, env, config, cwd, workspace }) {
     workspace,
     session_id: (agent && env[agent.sessionEnv]) || null,
     url: agent?.url(env, null) ?? null,
-    message: clip(message, MESSAGE_LIMIT),
+    message: clipMessage(message),
   }
 }
 
@@ -701,7 +703,7 @@ export function buildEvent(event, input, { agent, id, at, seq, env, config, name
     workspace,
     name: name || null,
     url: url ?? agent.url(env, input),
-    message: (typeof message === 'string' && clip(message, MESSAGE_LIMIT)) || null,
+    message: clipMessage(message),
     turn_seconds: event === 'stop' ? seconds : null,
     alive,
   }

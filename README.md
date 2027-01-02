@@ -54,7 +54,7 @@
 | `[90%] account window`, `[100%] …` | A usage window reached the threshold | Heads-up, two vibrations |
 | `[DOWN] machine`, `[UP] machine` | Heartbeats stopped for 15 minutes, or came back | Heads-up for `[DOWN]`, in the list for `[UP]` |
 
-The body is the first 300 characters of the agent's last message, or what it is asking. The command it wants to run is never included, since it may contain a token. Notifications are grouped by kind and by agent, so a `[WAIT]` isn't buried under finished turns.
+The body shows up to 300 characters of the agent's last message or question, skipping leading whitespace. The command it wants to run is never included, since it may contain a token. Notifications are grouped by kind and by agent, so a `[WAIT]` isn't buried under finished turns.
 
 ## Supported agents
 
