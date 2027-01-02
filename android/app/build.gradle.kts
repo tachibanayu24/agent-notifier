@@ -69,6 +69,12 @@ android {
     sourceSets["test"].java.srcDirs("src/test/kotlin")
 }
 
+// SharedCasesTest が直接読み込む共通ケースの変更も再実行の対象にする
+tasks.withType<Test>().configureEach {
+    inputs.files(rootProject.fileTree("../hooks/test") { include("*-cases.json") })
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

@@ -2,6 +2,7 @@ package com.tachibanayu24.agentnotifier.widget
 
 import com.tachibanayu24.agentnotifier.data.UsageResponse
 import com.tachibanayu24.agentnotifier.data.UsageWindow
+import java.math.RoundingMode
 import kotlinx.serialization.Serializable
 import kotlin.math.round
 
@@ -156,7 +157,11 @@ fun forecast(window: UsageWindow, now: Long, updatedAt: Long? = null): Int? {
     if (window.reset(now) || stale(updatedAt, now)) return null
     val elapsed = span - (resetsAt - (updatedAt ?: now))
     if (elapsed <= 0 || elapsed < span / 20 || elapsed > span) return null
-    return round(window.used / (elapsed.toDouble() / span)).toInt()
+    // 99.5% などの丸めの境界がずれないように、十進数で計算して最後に一度だけ丸める
+    return (window.used.toBigDecimal() * span.toBigDecimal())
+        .divide(elapsed.toBigDecimal(), 0, RoundingMode.HALF_EVEN)
+        .min(Int.MAX_VALUE.toBigDecimal())
+        .toInt()
 }
 
 fun buildUsageRows(res: UsageResponse): List<UsageAccountRow> = res.accounts.map { account ->
