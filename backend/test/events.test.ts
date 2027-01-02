@@ -35,6 +35,7 @@ test('長くかかった手番の終わりは、最後の発言を付けて知�
     body: '3 本ともマージしました。',
     url: 'https://claude.ai/code/session_01X',
     session_id: 's1',
+    machine: 'MacBook',
     agent: 'claude',
   })
 })
@@ -91,7 +92,7 @@ test('確認待ち、実行中、待機の順に並べ、同じ状態は新し�
 test('形の合わない入力は受け付けない', () => {
   assert.equal(parseEvent(null), null)
   assert.equal(parseEvent({ machine: 'm', session_id: 's', event: 'bogus', cwd: '/x' }), null)
-  assert.equal(parseEvent({ session_id: 's', event: 'stop', cwd: '/x' }), null)
+  assert.equal(parseEvent({ machine: '', session_id: 's', event: 'stop', cwd: '/x' }), null)
 })
 
 test('省かれた項目は null にそろえる', () => {
@@ -174,6 +175,7 @@ test('本人を呼ぶ通知は、理由を本文にして、題で見分けら�
     body: '本番の DB に書く許可が要ります',
     url: 'https://claude.ai/code/session_01X',
     session_id: 's1',
+    machine: 'mini',
   })
 })
 

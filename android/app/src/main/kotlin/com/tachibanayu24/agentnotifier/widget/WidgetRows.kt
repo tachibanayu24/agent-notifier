@@ -28,6 +28,8 @@ data class WidgetRow(
     val agent: String? = null,
     /** マシンのラベルの色（ARGB）。マシンが色を送っていなければ null */
     val machineColor: Long? = null,
+    /** マシン名を表示しないときも識別に使う。更新前の保存内容には ID しかない */
+    val sessionKey: String = sessionId,
 )
 
 /** ラベルに出すマシンの名前の長さの上限。長い名前が、題の幅を使い切らないようにする */
@@ -72,11 +74,12 @@ fun buildWidgetRows(res: SessionsResponse): List<WidgetRow> {
     return res.sessions.map { s ->
         WidgetRow(
             sessionId = s.sessionId,
+            sessionKey = s.key,
             state = s.state,
             agent = s.agent?.takeIf { it.isNotBlank() },
             title = s.workspace?.takeIf { it.isNotBlank() } ?: lastDirName(s.cwd),
             name = s.name?.takeIf { it.isNotBlank() },
-            machine = s.machine.takeIf { showMachine },
+            machine = s.machine.takeIf { showMachine && it.isNotEmpty() },
             machineColor = parseRgb(s.machineColor).takeIf { showMachine },
             elapsed = formatElapsed(res.now - s.since),
             url = httpsUrl(s.url),

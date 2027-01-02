@@ -6,6 +6,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SettledWaitsTest {
+    @Test
+    fun onlyTheMatchingWaitAndAmbiguousLegacyWaitStay() {
+        fun key(machine: String, agent: String): NotificationKey {
+            val event = FcmEvent.parse(mapOf("type" to "notify", "kind" to "wait", "session_id" to "s", "machine" to machine, "agent" to agent))!!
+            return (planNotifications(event).single() as NotificationAction.Show).key
+        }
+        val shown = listOf(key("m", "claude"), key("m", "codex"), key("n", "claude"), wait("s")).associateWith { 10L }
+        val active = session("s", SessionState.Waiting).copy(agent = "claude")
+        assertEquals(
+            listOf(NotificationAction.Cancel(key("m", "codex"), 10L), NotificationAction.Cancel(key("n", "claude"), 10L)),
+            settledWaits(shown, listOf(active, active.copy(machine = "n", notice = false))),
+        )
+        assertEquals(4, settledWaits(shown, emptyList()).size)
+    }
+
     private fun wait(tag: String) = notificationKey(tag, NotifyKind.Wait)
     private fun session(id: String, state: SessionState, notice: Boolean? = null) =
         Session(sessionId = id, machine = "m", cwd = "/x", state = state, since = 1L, notice = notice)

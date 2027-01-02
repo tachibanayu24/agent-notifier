@@ -10,7 +10,7 @@
 import { execFileSync } from 'node:child_process'
 import { closeSync, openSync, readdirSync, readFileSync, readSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveTrackedSessionIds, commonEventFor, entriesFromEnd, findAncestor, fingerprint, forget, privateDir, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, touch, trackedDir, validSessionId, within } from '../lib.mjs'
+import { actorOf, aliveTrackedSessionIds, commonEventFor, entriesFromEnd, findAncestor, fingerprint, forget, machineDir, privateDir, processArgs, readTail, remember, replaceFile, secondsSince, stoppedByUser, touch, trackedDir, validSessionId, within } from '../lib.mjs'
 
 const HEAD_BYTES = 1_000_000
 const SESSION_ENV = 'CODEX_SESSION_ID'
@@ -25,9 +25,9 @@ const QUESTION_TOOL = 'request_user_input'
 const ASYNC_QUESTION_TOOL = 'request_user_input_async'
 
 /** 動いているセッションを書き残すディレクトリ */
-const sessionsDir = (home) => trackedDir(home, 'codex')
+const sessionsDir = (where) => trackedDir(where, 'codex')
 /** 終わりを待っている `/review` の手番を書き残すディレクトリ。手番 1 つを、手番の ID を名前にした 1 ファイルで置く */
-const reviewsDir = (home) => join(home, '.cache/agent-notifier/codex-reviews')
+const reviewsDir = (where) => machineDir(where, 'codex-reviews')
 
 /** MCP のツールの名前の始まり。組み込みのツールと違い、入力の項目はすべて、ツールに渡す引数 */
 const MCP_TOOL = 'mcp__'
@@ -242,10 +242,10 @@ function forgetReviews(dir, sessionId) {
  * 入力のときに書き残した、終わりを待っている `/review` の手番だけを通す。
  * `thread-id` はレビュー用の子スレッドのものなので、手番の ID で元のセッションを引く
  */
-export function notified(payload, { home }) {
+export function notified(payload, where) {
   const turn = payload?.type === 'agent-turn-complete' ? payload['turn-id'] : null
   if (typeof turn !== 'string' || !ID.test(turn)) return null
-  const path = join(reviewsDir(home), `${turn}.json`)
+  const path = join(reviewsDir(where), `${turn}.json`)
   let review
   try {
     review = JSON.parse(readFileSync(path, 'utf8'))
@@ -312,13 +312,13 @@ export const codex = {
   subagentsOutliveTurn: true,
   // Codex は、この 2 つのフックを長くても 3 秒で打ち切る
   hurried: (input) => input.hook_event_name === 'Interrupt' || input.hook_event_name === 'SessionEnd',
-  open(input, event, { home }, at = Date.now()) {
+  open(input, event, where, at = Date.now()) {
     // 会話記録を残さないセッションは、Codex が自分で使うもの（入力の候補を作る、など）。人が向き合っていない
     if (!input.transcript_path || isHeadless(input.transcript_path)) return false
     // `notify` で届いた終わりは、自分の手番を消してある。すぐあとに始まった、次の `/review` を消さない
-    if (['prompt', 'stop', 'end'].includes(event) && !input.notified) forgetReviews(reviewsDir(home), input.session_id)
-    if (event === 'prompt' && isReview(input.transcript_path)) rememberReview(reviewsDir(home), input, at)
-    const dir = sessionsDir(home)
+    if (['prompt', 'stop', 'end'].includes(event) && !input.notified) forgetReviews(reviewsDir(where), input.session_id)
+    if (event === 'prompt' && isReview(input.transcript_path)) rememberReview(reviewsDir(where), input, at)
+    const dir = sessionsDir(where)
     // すぐ打ち切られるフックでは、プロセスを調べない（終わるセッションのものは要らず、止めた手番のものは書き残してある）
     if (event === 'end') {
       forget(dir, input.session_id)
@@ -332,5 +332,5 @@ export const codex = {
     remember(dir, input.session_id, daemon ? null : process)
     return { name: null, detached: daemon }
   },
-  aliveSessionIds: ({ home }) => aliveTrackedSessionIds(sessionsDir(home)),
+  aliveSessionIds: (where) => aliveTrackedSessionIds(sessionsDir(where)),
 }

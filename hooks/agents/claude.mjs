@@ -2,7 +2,7 @@
 
 import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { actorOf, aliveSessionIds, answered, commonEventFor, entriesFromEnd, fingerprint, privateDir, readSessions, secondsSince, stoppedByUser } from '../lib.mjs'
+import { actorOf, aliveSessionIds, answered, commonEventFor, entriesFromEnd, fingerprint, machineDir, privateDir, readSessions, secondsSince, stoppedByUser } from '../lib.mjs'
 
 /** 許可や質問で、本人の入力を待っていることを表す通知の種類 */
 const WAITING = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog']
@@ -25,7 +25,7 @@ const configDir = ({ home, env }) => env.CLAUDE_CONFIG_DIR || join(home, '.claud
 const sessionsDir = (where) => join(configDir(where), 'sessions')
 
 /** 既定でない設定のディレクトリ（CLAUDE_CONFIG_DIR）を使ったことを書き残す場所 */
-const knownDirs = ({ home }) => join(home, '.cache/agent-notifier/claude-config-dirs')
+const knownDirs = (where) => machineDir(where, 'claude-config-dirs')
 
 /**
  * このマシンで使われている、設定のディレクトリのすべて。

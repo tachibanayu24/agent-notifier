@@ -243,7 +243,7 @@ export function dropWaiting(dir, path) {
   removeIfEmpty(dir)
 }
 
-function removeIfEmpty(dir) {
+export function removeIfEmpty(dir) {
   try {
     rmdirSync(dir)
   } catch {
@@ -401,8 +401,36 @@ export function aliveSessionIds(sessionsDir, processStarts = runningProcessStart
     .map((s) => s.sessionId)
 }
 
+// マシン名は / や .. を含み得る。大文字と小文字を区別しないファイルシステムでも区別する
+const machineKey = (machine) => createHash('sha256').update(machine).digest('hex')
+
+export const machineCache = ({ home, machine }) => join(home, '.cache/agent-notifier/machines', machineKey(machine))
+
+// 確認待ちが無ければ設定を読まずに済むように、マシン名だけを最後の階層にする。
+// 旧形式のセッション ID には . が入らないので、旧形式の目印とは重ならない
+export const waitingRoot = (home, agent, id) => join(home, '.cache/agent-notifier/waiting', `${agent}.${id}`)
+export const waitingDir = ({ home, machine }, agent, id) => join(waitingRoot(home, agent, id), machineKey(machine))
+
+// 旧形式には送信元がない。並行するフックが同じ記録を二重に引き継がないように移動する
+export function inheritCache(previous, path) {
+  if (!existsSync(path) && existsSync(previous)) {
+    try {
+      privateDir(dirname(path))
+      renameSync(previous, path)
+    } catch {
+      // ほかのフックが先に移動したか、書き込めない。新しい記録は通常どおり扱う
+    }
+  }
+  return path
+}
+
+export const machineDir = (where, ...parts) => inheritCache(
+  join(where.home, '.cache/agent-notifier', ...parts),
+  join(machineCache(where), ...parts),
+)
+
 /** 一覧を残さないエージェントのセッションを、フックが書き残す場所。 */
-export const trackedDir = (home, agentId) => join(home, '.cache/agent-notifier/sessions', agentId)
+export const trackedDir = (where, agentId) => machineDir(where, 'sessions', agentId)
 
 /**
  * 動いているセッションとして書き残す。`found` は、エージェントのプロセス（`{pid, procStart}`）。

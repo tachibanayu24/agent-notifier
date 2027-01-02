@@ -209,7 +209,7 @@ test('知らせは、出来事の反映と同時に書き、次の出来事を�
   assert.equal(await isPending(db, wait), true)
   // 届いたか分からないので、用済みになったら消す知らせを出す
   const resume = (await applyEvent(db, withId('e3', event('a', 'resume', 3)), 100)).own!
-  assert.deepEqual(dataOf(resume), { type: 'sync', session_id: 'a', state: 'working', at: '3', event_id: 'e3' })
+  assert.deepEqual(dataOf(resume), { type: 'sync', machine: 'MacBook', agent: 'claude', session_id: 'a', state: 'working', at: '3', event_id: 'e3' })
   // 前の知らせを送り終えた処理が、次の知らせを消さない
   assert.equal(await replacePending(db, wait, null), null)
   assert.equal(await isPending(db, wait), false)
@@ -224,7 +224,7 @@ test('一覧から消えたセッションの知らせは、消えたあとも�
   await applyEvent(db, event('quiet', 'prompt', 1), 100)
   const got = await applyEvent(db, withId('e', event('b', 'start', 5, { alive: { claude: ['b'] } })), 100)
   assert.deepEqual(got.ended.sort(), ['dead', 'quiet'])
-  assert.deepEqual(got.others.map(dataOf), [{ type: 'sync', session_id: 'dead', state: 'ended', at: '5', event_id: 'e' }])
+  assert.deepEqual(got.others.map(dataOf), [{ type: 'sync', machine: 'MacBook', agent: 'claude', session_id: 'dead', state: 'ended', at: '5', event_id: 'e' }])
   assert.equal(await isPending(db, got.others[0]!), true)
   // 終わりの送り直しで、もう一度送らない
   await applyEvent(db, event('b', 'wait', 6), 100)
@@ -344,7 +344,7 @@ test('生存一覧を取得するまでに消えたセッションの終了を�
   const got = await applyEvent(db, event('sender', 'prompt', 150, { alive: { claude: [] }, alive_at: 300 }), 310)
   assert.deepEqual(got.ended, ['dead'])
   assert.deepEqual(states(db), { sender: 'working', new: 'idle' })
-  assert.deepEqual(got.others.map(dataOf), [{ type: 'sync', session_id: 'dead', state: 'ended', at: '300', event_id: 'prompt:150' }])
+  assert.deepEqual(got.others.map(dataOf), [{ type: 'sync', machine: 'MacBook', agent: 'claude', session_id: 'dead', state: 'ended', at: '300', event_id: 'prompt:150' }])
   assert.equal((await applyEvent(db, event('dead', 'wait', 250), 320)).applied, false)
 })
 
@@ -392,3 +392,64 @@ for (const one of cases) {
     assert.deepEqual(states(db), { s: one.state })
   })
 }
+
+test('終了と再開の記録は、別のマシンやエージェントの古い出来事を妨げない', async () => {
+  for (const name of ['end', 'resume'] as const) {
+    const db = database()
+    await applyEvent(db, event('s', name, 30), 30)
+    assert.equal((await applyEvent(db, event('s', 'wait', 20), 40)).applied, false)
+    assert.equal((await applyEvent(db, event('s', 'wait', 20, { machine: 'mini' }), 40)).applied, true)
+    assert.equal((await applyEvent(db, event('s', 'wait', 20, { agent: 'codex' }), 40)).applied, true)
+  }
+})
+
+test('時刻の無い出来事の送り直しを送信元ごとに見分ける', async () => {
+  const db = database()
+  for (const source of [{}, { machine: 'mini' }, { agent: 'codex' }]) {
+    const wait = event('s', 'wait', 0, { at: null, id: 'e', ...source })
+    assert.equal((await applyEvent(db, wait, 100)).applied, true)
+    await applyEvent(db, event('s', 'end', 101, source), 101)
+    assert.equal((await applyEvent(db, wait, 102)).applied, false)
+  }
+})
+
+test('生存一覧は同じ ID の別のエージェントも照合し、消えた行の送信元で通知を消す', async () => {
+  const db = database()
+  await applyEvent(db, event('s', 'wait', 1, { agent: 'codex' }), 1)
+  await applyEvent(db, event('s', 'wait', 1, { machine: 'mini' }), 1)
+  const got = await applyEvent(db, event('s', 'prompt', 2, { alive_at: 3, alive: { claude: [], codex: [] } }), 2)
+  assert.deepEqual(got.others.map(dataOf), [
+    { type: 'sync', machine: 'MacBook', agent: 'codex', session_id: 's', state: 'ended', at: '3', event_id: 'prompt:2' },
+  ])
+  assert.deepEqual(db.query('SELECT machine, state FROM sessions ORDER BY machine'),
+    [{ machine: 'MacBook', state: 'working' }, { machine: 'mini', state: 'waiting' }])
+})
+
+test('別のマシンの同じ ID に、同じ内容の未送信の知らせがあっても片方だけを消す', async () => {
+  const db = database()
+  for (const machine of ['MacBook', 'mini']) await applyEvent(db, event('s', 'wait', 1, { machine }), 1)
+  db.query("UPDATE sessions SET unsent = ?", JSON.stringify({ data: { session_id: 's' }, not_before: 0 }))
+  const pending = await allPending(db, 0)
+  assert.equal(pending.length, 2)
+  await replacePending(db, pending[0]!, null)
+  assert.equal(await isPending(db, pending[0]!), false)
+  assert.equal(await isPending(db, pending[1]!), true)
+})
+
+test('移行前のエージェントの無い行と終了記録、未送信の知らせ、時刻の無い出来事を残す', async () => {
+  const unsent = JSON.stringify({ data: { type: 'sync', state: 'ended', session_id: 'gone' }, not_before: 123 })
+  const db = memoryDatabase((file, sqlite) => {
+    if (!file.startsWith('0017_')) return
+    sqlite.exec(`INSERT INTO sessions (machine, session_id, cwd, state, since, updated_at, event_at, event_seq, event, event_ids)
+                 VALUES ('MacBook', 's', '/x', 'waiting', 1, 2, 3, 4, 'wait', '["a","b"]');
+                 INSERT INTO untimed_events VALUES ('s', 'a', 2)`)
+    sqlite.prepare("INSERT INTO absent_sessions (session_id, event_at, event_seq, unsent) VALUES ('gone', 5, 6, ?)").run(unsent)
+  })
+  assert.deepEqual(db.query('SELECT machine, session_id, state, since, event_at, event_seq, event_ids FROM sessions'), [
+    { machine: 'MacBook', session_id: 's', state: 'waiting', since: 1, event_at: 3, event_seq: 4, event_ids: '["a","b"]' },
+  ])
+  assert.deepEqual(db.query('SELECT session_id, event_id, received_at FROM untimed_events'), [{ session_id: 's', event_id: 'a', received_at: 2 }])
+  assert.deepEqual(db.query('SELECT session_id, event_at, event_seq, unsent FROM absent_sessions'), [{ session_id: 'gone', event_at: 5, event_seq: 6, unsent }])
+  assert.equal((await applyEvent(db, event('s', 'resume', 4, { agent: null }), 4)).state, 'working')
+  assert.equal((await applyEvent(db, event('gone', 'wait', 4), 5)).applied, true)
+})

@@ -11,5 +11,5 @@ test('通知は、寝ている端末も起こす優先度で、出来事の時�
 })
 
 test('状態の知らせは、端末を起こさない優先度で送る', () => {
-  assert.deepEqual(messageOf(syncData('s1', 'ended', origin)), { data: { type: 'sync', session_id: 's1', state: 'ended', at: '5', event_id: 'e1' }, priority: 'normal' })
+  assert.deepEqual(messageOf(syncData({ session_id: 's1', machine: 'mini', agent: null }, 'ended', origin)), { data: { type: 'sync', machine: 'mini', session_id: 's1', state: 'ended', at: '5', event_id: 'e1' }, priority: 'normal' })
 })

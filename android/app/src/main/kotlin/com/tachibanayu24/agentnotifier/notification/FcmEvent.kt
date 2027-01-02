@@ -1,11 +1,19 @@
 package com.tachibanayu24.agentnotifier.notification
 
+import com.tachibanayu24.agentnotifier.data.SESSION_PREFIX
 import com.tachibanayu24.agentnotifier.data.Session
 import com.tachibanayu24.agentnotifier.data.httpsUrl
+import com.tachibanayu24.agentnotifier.data.sessionKey
 
 /** FCM の data メッセージを解釈した結果。Android に依存しない */
 sealed interface FcmEvent {
     val sessionId: String
+    val machine: String?
+    val agent: String?
+
+    // マシンの項目が無い旧形式は、更新前の通知や履歴と同じ ID で扱う
+    val key: String
+        get() = machine?.takeIf { SESSION_ID.matches(sessionId) }?.let { sessionKey(it, agent, sessionId) } ?: sessionId
 
     /** もとになった出来事が起きた時刻（ミリ秒）。順序の無い知らせでは null */
     val at: Long?
@@ -27,11 +35,12 @@ sealed interface FcmEvent {
         val url: String?,
         override val sessionId: String,
         /** 通知のもとになったセッションのエージェント。セッションの通知でなければ null */
-        val agent: String? = null,
+        override val agent: String? = null,
         override val at: Long? = null,
         override val ended: List<String> = emptyList(),
         override val eventId: String? = null,
         override val seq: Long = 0,
+        override val machine: String? = null,
     ) : FcmEvent
 
     data class Sync(
@@ -42,11 +51,14 @@ sealed interface FcmEvent {
         override val ended: List<String> = emptyList(),
         override val eventId: String? = null,
         override val seq: Long = 0,
+        override val machine: String? = null,
+        override val agent: String? = null,
     ) : FcmEvent
 
     companion object {
         fun parse(data: Map<String, String>): FcmEvent? {
             val sessionId = data["session_id"].orEmpty()
+            val agent = data["agent"]?.takeIf { it.isNotBlank() }
             val at = data["at"]?.toLongOrNull()
             val seq = data["seq"]?.toLongOrNull() ?: 0L
             val ended = data["ended"].orEmpty().split(',').filter { it.isNotBlank() }
@@ -60,14 +72,18 @@ sealed interface FcmEvent {
                         body = data["body"].orEmpty(),
                         url = httpsUrl(data["url"]),
                         sessionId = sessionId,
-                        agent = data["agent"]?.takeIf { it.isNotBlank() },
+                        agent = agent,
+                        machine = data["machine"],
                         at = at,
                         ended = ended,
                         eventId = eventId,
                         seq = seq,
                     )
                 }
-                "sync" -> Sync(sessionId = sessionId, state = data["state"].orEmpty(), at = at, ended = ended, eventId = eventId, seq = seq)
+                "sync" -> Sync(
+                    sessionId = sessionId, machine = data["machine"], agent = agent, state = data["state"].orEmpty(),
+                    at = at, ended = ended, eventId = eventId, seq = seq,
+                )
                 else -> null
             }
         }
@@ -127,8 +143,8 @@ fun emptySummaries(active: List<Pair<String?, NotificationKey>>, shown: Set<Stri
 /** 通知の識別子。tag にセッション、id に種類を入れ、同じセッションの同じ種類を上書きする */
 data class NotificationKey(val tag: String, val id: Int)
 
-fun notificationKey(sessionId: String, kind: NotifyKind): NotificationKey =
-    NotificationKey(tag = sessionId, id = kind.notificationId)
+fun notificationKey(tag: String, kind: NotifyKind): NotificationKey =
+    NotificationKey(tag = tag, id = kind.notificationId)
 
 /**
  * 出ている通知が、`at` より後の出来事で出たものか。出ていない、時刻が分からないときは false。
@@ -156,26 +172,25 @@ sealed interface NotificationAction {
  * （答えたあとの確認待ちや、本人が消した通知を出し直さない）
  */
 fun planNotifications(event: FcmEvent, last: LastEvent? = null): List<NotificationAction> {
-    val sessionId = event.sessionId
     val at = event.at
     return buildList {
         // 確認待ちのまま落ちたセッションの通知を残さない
-        addAll(event.ended.filter { it != sessionId }.map { cancelWait(it, at) })
+        addAll(event.ended.filter { it != event.sessionId }.map { cancelWait(it, at) })
         if (last?.covers(at, event.eventId, event.seq) == true) return@buildList
         when (event) {
             is FcmEvent.Notify -> {
                 // 完了したら、同じセッションの待機は用済み。呼び出しは、本人が見るまで残す
-                if (event.kind == NotifyKind.Done) add(cancelWait(sessionId, at))
-                add(NotificationAction.Show(event, notificationKey(sessionId, event.kind)))
+                if (event.kind == NotifyKind.Done) add(cancelWait(event.key, at))
+                add(NotificationAction.Show(event, notificationKey(event.key, event.kind)))
             }
             // unchanged は、一覧を取り直させるだけで、このセッションの状態は伝えない
-            is FcmEvent.Sync -> if (event.state != "waiting" && event.state != "unchanged") add(cancelWait(sessionId, at))
+            is FcmEvent.Sync -> if (event.state != "waiting" && event.state != "unchanged") add(cancelWait(event.key, at))
         }
     }
 }
 
-private fun cancelWait(sessionId: String, at: Long?) =
-    NotificationAction.Cancel(notificationKey(sessionId, NotifyKind.Wait), notAfter = at)
+private fun cancelWait(tag: String, at: Long?) =
+    NotificationAction.Cancel(notificationKey(tag, NotifyKind.Wait), notAfter = at)
 
 /** セッションの ID に使われる文字だけか。`machine:`、`usage:` で始まる、セッションでない通知と見分ける */
 private val SESSION_ID = Regex("[A-Za-z0-9_-]+")
@@ -186,9 +201,11 @@ private val SESSION_ID = Regex("[A-Za-z0-9_-]+")
  * 反映されているので、あとから取った一覧のほうが新しい。取っているあいだに出た通知は、時刻が後なので消えない
  */
 fun settledWaits(shown: Map<NotificationKey, Long?>, sessions: List<Session>): List<NotificationAction> {
-    val waiting = sessions.filter { it.hasNotice }.map { it.sessionId }.toSet()
+    // 旧形式の通知からは送信元を特定できない。同じ ID の全セッションの待ちが解けてから消す
+    val waiting = sessions.filter { it.hasNotice }.flatMap { listOf(it.key, it.sessionId) }.toSet()
     return shown.filter { (key, at) ->
         // 時刻の無いものは、セッションの通知ではない（テスト通知など）
-        at != null && key.id == NotifyKind.Wait.notificationId && SESSION_ID.matches(key.tag) && key.tag !in waiting
+        at != null && key.id == NotifyKind.Wait.notificationId && key.tag !in waiting &&
+            (key.tag.startsWith(SESSION_PREFIX) || SESSION_ID.matches(key.tag))
     }.map { (key, at) -> NotificationAction.Cancel(key, notAfter = at) }
 }

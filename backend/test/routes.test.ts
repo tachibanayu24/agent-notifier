@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { SessionRow } from '../src/sessions.ts'
 import { failure, ok, start } from './worker.ts'
 
 const MIN = 60_000
@@ -368,4 +369,37 @@ test('同じミリ秒に続けて送る呼び出しと利用枠にも、端末�
     assert.ok(first.event_id && second.event_id && first.event_id !== second.event_id)
     assert.ok(Number(second.at) > Number(first.at) || (first.at === second.at && Number(second.seq) > Number(first.seq)))
   }
+})
+
+test('同じセッション ID の一覧と通知をマシンとエージェントで分ける', async (t) => {
+  const backend = start(t)
+  for (const e of [wait, { ...wait, machine: 'mini' }, { ...wait, agent: 'codex' }]) {
+    await backend.post('/v1/events', e)
+  }
+  await backend.post('/v1/events', { ...wait, event: 'resume', at: 20 })
+  await backend.post('/v1/help', wait)
+  const sessions = (await backend.get('/v1/sessions')).body.sessions
+  assert.deepEqual(sessions.map((s: SessionRow) => [s.machine, s.agent, s.session_id, s.state]).sort(), [
+    ['MacBook', 'claude', 's1', 'working'], ['MacBook', 'codex', 's1', 'waiting'], ['mini', 'claude', 's1', 'waiting'],
+  ])
+  assert.deepEqual(backend.sent.map(({ data: d }) => [d.machine, d.agent, d.session_id, d.kind ?? d.state]), [
+    ['MacBook', 'claude', 's1', 'wait'], ['mini', 'claude', 's1', 'wait'], ['MacBook', 'codex', 's1', 'wait'],
+    ['MacBook', 'claude', 's1', 'working'], ['MacBook', 'claude', 's1', 'help'],
+  ])
+})
+
+test('マシンやエージェントの無い出来事は、分かっている送信元の行を変えない', async (t) => {
+  const backend = start(t)
+  for (const machine of ['MacBook', undefined]) {
+    for (const agent of ['claude', undefined]) {
+      const body = { ...wait, machine, agent }
+      assert.equal((await backend.post('/v1/events', body)).status, 200)
+      assert.equal((await backend.post('/v1/events', body)).body.applied, false)
+    }
+  }
+  await backend.post('/v1/events', { session_id: 's1', cwd: '/x', event: 'end', at: 20 })
+  assert.deepEqual((await backend.get('/v1/sessions')).body.sessions.map((s: SessionRow) => [s.machine, s.agent]).sort(),
+    [['', 'claude'], ['MacBook', null], ['MacBook', 'claude']])
+  assert.deepEqual(backend.sent.map(({ data }) => [data.machine, data.agent ?? null]),
+    [['MacBook', 'claude'], ['MacBook', null], ['', 'claude'], ['', null], ['', null]])
 })

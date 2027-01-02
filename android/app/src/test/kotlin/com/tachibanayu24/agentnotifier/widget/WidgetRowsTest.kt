@@ -2,6 +2,7 @@ package com.tachibanayu24.agentnotifier.widget
 
 import com.tachibanayu24.agentnotifier.data.Session
 import com.tachibanayu24.agentnotifier.data.SessionState
+import com.tachibanayu24.agentnotifier.data.SessionsJson
 import com.tachibanayu24.agentnotifier.data.SessionsResponse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -46,6 +47,30 @@ class FormatElapsedTest {
 }
 
 class WidgetRowsTest {
+    @Test
+    fun rowsWithTheSameIdAreDistinctEvenWhenMachineLabelsAreHidden() {
+        val pair = listOf(session(), session(agent = "codex"))
+        val rows = buildWidgetRows(SessionsResponse(0, pair))
+        val multi = buildWidgetRows(SessionsResponse(0, pair + session(machine = "mini")))
+        assertEquals(2, rows.map { it.sessionKey }.distinct().size)
+        assertEquals(3, multi.map { it.sessionKey }.distinct().size)
+        assertEquals(rows.first().sessionKey, multi.first().sessionKey)
+    }
+
+    @Test
+    fun unknownMachineHasItsOwnKeyAndNoEmptyLabel() {
+        val rows = buildWidgetRows(
+            SessionsJson.parse(
+                """{"now":10,"sessions":[
+                  {"session_id":"s","machine":"m","cwd":"/x","state":"waiting","since":1},
+                  {"session_id":"s","cwd":"/x","state":"working","since":2}
+                ]}""",
+            ),
+        )
+        assertEquals(listOf("m", null), rows.map { it.machine })
+        assertEquals(2, rows.map { it.sessionKey }.distinct().size)
+    }
+
     private fun session(
         id: String = "s1",
         machine: String = "MacBook",
@@ -66,6 +91,7 @@ class WidgetRowsTest {
             listOf(
                 WidgetRow(
                     sessionId = "s1",
+                    sessionKey = "session:claude:s1:MacBook",
                     state = SessionState.Working,
                     agent = "claude",
                     title = "Factory kitting",

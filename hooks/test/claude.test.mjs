@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { announces, claude, eventFor, findSession, messageFor, turnSeconds, turnStartedAt, waitingFor } from '../agents/claude.mjs'
-import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clearWaitingExcept, clip, loadConfig, machineColor, readWaiting, takeWaiting, workspaceTitle } from '../lib.mjs'
+import { addWaiting, aliveSessionIds, announceWaiting, backendUrl, buildEvent, clearWaitingExcept, clip, loadConfig, machineColor, machineCache, readWaiting, takeWaiting, workspaceTitle, waitingDir } from '../lib.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
 const NOW = 1_800_000_000_000
@@ -312,6 +312,8 @@ test('Remote Control につながっていなければ、開く先を付けな�
 
 // ---- 実際にフックを動かす ----
 
+const waitPath = (home) => waitingDir({ home, machine: 'MacBook' }, 'claude', 's1')
+
 function receiver() {
   const received = []
   const server = createServer((req, res) => {
@@ -377,7 +379,8 @@ test('確認待ちのあとのツールの実行だけが、再開として届�
   assert.ok(received[0].body.alive_at >= received[0].body.at)
   assert.ok(Number.isSafeInteger(received[0].body.seq))
   assert.ok(received[0].body.seq < received[1].body.seq)
-  assert.equal(existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')), false)
+  // 空のディレクトリが残ると、以後のツールの実行のたびに設定を読む
+  assert.equal(existsSync(dirname(waitPath(tmp))), false)
 })
 
 test('サブエージェントの完了を待って止まった手番は届かず、完了を受けた手番の終わりだけが届く', async (t) => {
@@ -576,7 +579,7 @@ test('設定のディレクトリを使い分けていても、ほかのディ�
   const prompt = (id) => ({ hook_event_name: 'UserPromptSubmit', session_id: id, cwd: '/x' })
   await runHook(prompt('b'), tmp, { CLAUDE_CONFIG_DIR: join(tmp, 'work') })
   // 使ったことの記録は、前のバージョンが作ったものも、本人だけが読めるようにする
-  const known = join(tmp, '.cache/agent-notifier/claude-config-dirs')
+  const known = join(machineCache({ home: tmp, machine: 'MacBook' }), 'claude-config-dirs')
   const [name] = readdirSync(known)
   const modes = () => [known, join(known, name)].map((path) => (statSync(path).mode & 0o777).toString(8))
   assert.deepEqual(modes(), ['700', '600'])
@@ -603,7 +606,7 @@ test('セッションのディレクトリは、CLAUDE_CONFIG_DIR に合わせ�
 })
 
 test('再開を送っているあいだに届いた次の確認待ちは、消さない', async (t) => {
-  const marker = join(tmp, '.cache/agent-notifier/waiting/s1')
+  const marker = waitPath(tmp)
   const notification = { hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's1', cwd: '/x', message: 'Claude needs your permission to use Bash' }
   let next
   const server = createServer((req, res) => {
@@ -659,7 +662,7 @@ test('知らないエージェントの名前で呼ばれたら、何も送ら�
 
 /** 目印が `ms` 前に書かれたことにする（書いた時刻は、ファイルの名前と中身にある） */
 function age(home, ms) {
-  const dir = join(home, '.cache/agent-notifier/waiting/s1')
+  const dir = waitPath(home)
   for (const name of readdirSync(dir)) {
     const [at, ...rest] = name.split('-')
     const entry = JSON.parse(readFileSync(join(dir, name), 'utf8'))
@@ -675,7 +678,7 @@ async function hooked(t) {
   const run = async (...inputs) => {
     for (const input of inputs) assert.deepEqual(await runHook(input, tmp), { code: 0, stdout: '' })
   }
-  return { run, events: () => received.map((r) => r.body.event), marks: () => readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')) }
+  return { run, events: () => received.map((r) => r.body.event), marks: () => readWaiting(waitPath(tmp)) }
 }
 
 test('通知が届く前に答えた許可では、何も送らない', async (t) => {
@@ -766,7 +769,7 @@ test('目印を書き直せないときも、フックは終わる', { skip: pro
   const { run } = await hooked(t)
   await run(request('touch a', 'sub1'))
   age(tmp, 6000)
-  const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
+  const dir = waitPath(tmp)
   chmodSync(dir, 0o555)
   const started = Date.now()
   try {
@@ -900,7 +903,7 @@ test('長すぎるセッションの ID では、確認待ちを送らず目印�
   const { run, events } = await hooked(t)
   for (const length of [200, 201]) await run({ ...notice(), session_id: 'a'.repeat(length) })
   assert.deepEqual(events(), ['wait'])
-  assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting', 'a'.repeat(201))), null)
+  assert.equal(readWaiting(waitingDir({ home: tmp, machine: 'MacBook' }, 'claude', 'a'.repeat(201))), null)
 })
 
 test('マシン名が長すぎたら、出来事を送らない', async (t) => {
@@ -917,7 +920,7 @@ test('マシン名が長すぎたら、出来事を送らない', async (t) => {
 test('残った待ちを送れなかったら、次のツールが動いたときにその本文で送り直す', async (t) => {
   const { server, received, port } = await receiver()
   t.after(() => server.close())
-  const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
+  const dir = waitPath(tmp)
   addWaiting(dir, { actor: 'sub1', tool: 'Bash', message: 'A' })
   age(tmp, 6000)
   addWaiting(dir, { actor: '', tool: 'Bash', message: 'B' })
@@ -927,4 +930,21 @@ test('残った待ちを送れなかったら、次のツールが動いたと�
   await runHook(ran('touch c'), tmp)
   assert.deepEqual(received.map((r) => [r.body.event, r.body.message]), [['wait', 'A']])
   assert.deepEqual(readWaiting(dir).map((w) => w.message), ['A'])
+})
+
+test('マシンやエージェントが違えば、同じセッション ID の確認待ちを解除しない', async (t) => {
+  const { server, received, port } = await receiver()
+  t.after(() => server.close())
+  const url = `http://127.0.0.1:${port}`
+  configure(tmp, url)
+  const base = { session_id: 's1', cwd: '/x', tool_name: 'Bash' }
+  const answer = { ...base, hook_event_name: 'PostToolUse' }
+  await runHook({ ...base, hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'm' }, tmp)
+  await runHook({ ...answer, transcript_path: '/nonexistent' }, tmp, {}, ['codex'])
+  const other = join(tmp, 'other')
+  writeFileSync(other, `AGENT_NOTIFIER_BACKEND_URL=${url}\nAGENT_NOTIFIER_SHARED_SECRET=s\nAGENT_NOTIFIER_MACHINE=../mini\n`)
+  await runHook(answer, tmp, { AGENT_NOTIFIER_ENV: other })
+  await runHook(answer, tmp)
+  assert.deepEqual(received.map(({ body }) => [body.machine, body.agent, body.event]),
+    [['MacBook', 'claude', 'wait'], ['MacBook', 'claude', 'resume']])
 })

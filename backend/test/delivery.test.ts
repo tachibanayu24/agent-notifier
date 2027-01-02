@@ -390,3 +390,12 @@ test('一覧を取りに来なくても、見回りで期限切れの確認待�
   assert.equal(backend.sent.length, 1)
   assert.deepEqual(backend.db.query('SELECT session_id FROM sessions'), [])
 })
+
+test('移行前から未送信だった通知を、行に残るマシンとエージェントを付けて再送する', async (t) => {
+  const backend = start(t)
+  const data = { type: 'notify', kind: 'wait', session_id: 's', event_id: 'e', at: '1', title: 't', body: 'b', url: '' }
+  backend.db.query(`INSERT INTO sessions (machine, agent, session_id, cwd, state, since, updated_at, unsent)
+                    VALUES ('mini', 'codex', 's', '/x', 'waiting', 1, ?, ?)`, Date.now(), JSON.stringify({ data, not_before: 0 }))
+  await backend.cron()
+  assert.deepEqual(backend.sent.map((m) => m.data), [{ ...data, machine: 'mini', agent: 'codex' }])
+})

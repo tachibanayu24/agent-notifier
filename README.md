@@ -22,7 +22,7 @@
 
 - **Three kinds of notification.** `[DONE]` when a turn that took a minute or more ends, `✋ [WAIT]` when a session stops for a permission or a question, and `🆘 [HELP]` when the agent decides on its own to call you. Each kind has its own channel and vibration. None of them makes a sound.
 - **Tap to open the session.** A Claude Code notification opens that session in the Claude app when it is connected to Remote Control, and a Codex one opens it in the ChatGPT app when the machine is connected to it. That's where you answer.
-- **Every session at a glance.** The widget and the app list the sessions on all your machines, waiting ones first, each with its agent's logo and workspace (and the session's title, for Claude Code).
+- **Every session at a glance.** The widget and the app list the sessions on all your machines, waiting ones first, each with its agent's logo and workspace (and the session's title, for Claude Code). The machine name, agent and session ID together identify a session. Two agents or machines can use the same ID without sharing a row or replacing each other's notifications.
 - **Notifications that clear themselves.** Answer on the computer and the `[WAIT]` on the phone goes away. A session that crashed without saying goodbye disappears from the list.
 - **Only sessions someone is sitting at.** `claude -p`, the Agent SDK, `codex exec` and `agy -p` are left out. Subagents report only when they wait for you.
 - **Usage limits.** A second widget shows how much of each plan's window is used, when it resets, and a warning when the current pace would go over it. You're notified at 90% and 100%.

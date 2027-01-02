@@ -65,7 +65,7 @@ app.post('/v1/events', async (c) => {
   let pushed = 0
   if (own) pushed = await deliver(c.env, own, later)
   else if (changed) {
-    const data = selfChanged ? syncData(event.session_id, state ?? 'ended', origin) : refreshData(event.session_id)
+    const data = selfChanged ? syncData(event, state ?? 'ended', origin) : refreshData(event)
     pushed = await refreshWidgets(c.env, data, later)
   }
   return c.json({ ok: true, state, applied, notified: applied && notification !== null, pushed })
@@ -92,7 +92,7 @@ app.get('/v1/sessions', async (c) => {
   const db = c.env.DB
   const now = Date.now()
   const rows = await db
-    .prepare(`SELECT session_id, machine, machine_color, agent, workspace, name, cwd, url, state, since, ${HAS_NOTICE} AS notice FROM sessions WHERE updated_at >= ?`)
+    .prepare(`SELECT session_id, machine, machine_color, NULLIF(agent, '') AS agent, workspace, name, cwd, url, state, since, ${HAS_NOTICE} AS notice FROM sessions WHERE updated_at >= ?`)
     .bind(now - STALE_AFTER_MS)
     .all<SessionRow & { notice: number }>()
   c.executionCtx.waitUntil(sweep(db, now, STALE_AFTER_MS).catch(() => {}))

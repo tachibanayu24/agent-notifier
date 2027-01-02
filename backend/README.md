@@ -18,6 +18,8 @@ The service account needs permission to send FCM messages for the Firebase proje
 
 When a change adds a migration, run both `npm run migrate:remote` and `npm run deploy`, in that order.
 
+Migration 0017 copies the sessions, pending messages, records of ended sessions and receipts for events without timestamps. Old receipts and end records have no source, so they stay under the unknown machine and agent until they expire. The old Worker uses a single-column conflict target that no longer exists after 0017. Keep the interval between migration and deployment short.
+
 To run it locally, copy `.dev.vars.example` to `.dev.vars`, fill in the values, and run `npm run migrate:local` and `npm run dev`.
 
 ## Test
@@ -44,7 +46,7 @@ npm run typecheck
 | POST | `/v1/heartbeat` | A watched machine sends a heartbeat: `{machine}` |
 | DELETE | `/v1/heartbeat/<machine>` | Stops watching a machine |
 
-All endpoints that take a `machine` require a nonempty name of at most 80 characters. Longer names are rejected with HTTP 400.
+A supplied `machine` must be a nonempty name of at most 80 characters. Only `/v1/events` accepts a missing machine name for older hooks.
 
 ### `POST /v1/events`
 
@@ -66,7 +68,9 @@ All endpoints that take a `machine` require a nonempty name of at most 80 charac
 }
 ```
 
-`event` is one of `start`, `prompt`, `wait`, `resume`, `stop`, `fail`, `end`. `id`, `agent`, `at`, and everything from `workspace` on are optional.
+`event` is one of `start`, `prompt`, `wait`, `resume`, `stop`, `fail`, `end`. `id`, `machine`, `agent`, `at`, and everything from `workspace` on are optional.
+
+The key is `(machine, agent, session_id)` for state, ordering, retries and notifications. A missing machine or agent matches only the same missing component. D1 uses empty strings for unknown components so the primary key stays unique. The list returns an unknown machine as `""` and an unknown agent as `null`. The same `session_id` can appear in several rows.
 
 - `id` identifies the event (up to 64 letters, digits, `_` and `-`; anything else is treated as no `id`). A retry uses the same value. An event with the same ID as the last one applied, or as another one applied at that same `at`, is dropped, and `applied` in the response is false. Without an `id`, an event with the same `event` and `at` is taken as a retry.
 - `at` is when the event happened on the hook's side, in milliseconds. Events of a session are applied in this order, not the order they arrive, and older ones are dropped (`applied` is false). Without it, the time of arrival is used and the backend keeps the event ID for a day to recognize retries. The backend rejects events with `at` or `alive_at` more than one minute ahead of its clock. The time of an event that arrives for a session with no row (ended, removed from the list, or not created yet) is kept in `absent_sessions` for a day, and no row is created from an earlier event.
@@ -114,7 +118,7 @@ Each POST replaces the set of accounts. When both snapshots of an account includ
 
 ## FCM messages
 
-Only data messages are sent.
+Only data messages are sent. For a session, both `notify` (including in-session `[HELP]`) and `sync` carry the original `session_id`, the `machine` (empty if unknown) and the `agent` when known. Older apps can still read the messages but group by ID alone. Update the app to separate sessions that share an ID.
 
 | `type` | Contents | Priority |
 |---|---|---|
@@ -127,7 +131,7 @@ A `sync` that only makes the widgets reload the list gets a `collapse_key` and a
 
 ### Kinds and keys
 
-The `kind` of a `notify` is `done` (finished), `wait` (needs you, or the agent tells you something) or `help` (the agent called). The app makes each stand out differently. `session_id` is the unit notifications are collected by: one with the same value and the same `kind` replaces the previous one, and a `done` removes the `wait` with the same value. `help` is never removed this way, and neither is `[NOTE]`, whose `session_id` is never a session's ID.
+The `kind` of a `notify` is `done` (finished), `wait` (needs you, or the agent tells you something) or `help` (the agent called). The app makes each stand out differently. A notification replaces the previous one of the same `kind` for the same session, and a `done` removes that session's `wait`. Outside a session, the app uses the synthetic `session_id` below. `help` is never removed this way, and neither is `[NOTE]`, whose `session_id` is never a session's ID.
 
 | Notification | `kind` | `session_id` |
 |---|---|---|

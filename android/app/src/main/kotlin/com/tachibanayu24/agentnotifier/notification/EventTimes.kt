@@ -4,7 +4,7 @@ import android.content.Context
 
 // 呼び出しは同じセッションの確認待ちと別々に残るので、どちらが先に届いても互いを古いものにしない
 internal val FcmEvent.orderKey: String
-    get() = if (this is FcmEvent.Notify && kind == NotifyKind.Help) "help:$sessionId" else sessionId
+    get() = if (this is FcmEvent.Notify && kind == NotifyKind.Help) "help:$key" else key
 
 /** 覚えておくセッションの数。これを超えたら、古いものから忘れる */
 const val EVENT_TIMES_LIMIT = 200
