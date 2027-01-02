@@ -87,7 +87,8 @@ async function main() {
   if (!validSessionId(input?.session_id)) return
   const previous = join(cache, 'waiting', input.session_id)
   const root = waitingRoot(home, agent.id, input.session_id)
-  if (!existsSync(root) && !existsSync(previous) && !agent.eventFor(input, null)) return
+  // ほかのフックが確認の途中で目印を移動しても見落とさないように移動元から調べる
+  if (!existsSync(previous) && !existsSync(root) && !agent.eventFor(input, null)) return
 
   const target = early ?? settings()
   if (!target) return
@@ -133,7 +134,8 @@ async function handle(agent, input, { config, url, where }, marker, at, startedS
   }
   const cancel = () => added && dropWaiting(marker, added)
 
-  const turns = inheritCache(join(cache, 'turns', input.session_id), join(machineCache(where), 'turns', agent.id, input.session_id))
+  const turnsRoot = join(machineCache(where), 'turns')
+  const turns = inheritCache(join(cache, 'turns', input.session_id), join(turnsRoot, agent.id, input.session_id))
   const session = agent.open(input, event, where, at)
   if (session === false) return cancel()
 
@@ -166,7 +168,9 @@ async function handle(agent, input, { config, url, where }, marker, at, startedS
     // 終わりを `notify` で知らされる手番の終わりは、その手番が始まったすぐあとに起きたことにする
     // （知らせが遅れて、次の手番が始まったあとに動いても、次の手番の終わりと取り違えないように）
     const startedAt = input.started_at ? input.started_at + 1 : at
-    recordTurn(turns, event, startedAt)
+    // セッション終了時は同じマシンの全エージェントの古い記録を消す
+    const roots = event === 'end' ? Object.keys(AGENTS).map((id) => join(turnsRoot, id)) : undefined
+    recordTurn(turns, event, startedAt, roots)
     // 次の手番がもう始まっていたら、その手番でできた待ちを片付けない
     const last = lastTurn(turns)
     if (last.at > startedAt) clearWaitingExcept(marker, waiting?.filter((w) => w.at < last.at), keeps)

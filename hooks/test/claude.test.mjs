@@ -650,6 +650,33 @@ test('前のバージョンのフックが書いた目印（1 つのファイル
   assert.equal(existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')), false)
 })
 
+test('確認待ちの有無を調べている途中でほかのフックが旧形式の目印を移動しても再開を送る', async (t) => {
+  const { events, marks } = await hooked(t)
+  const previous = join(tmp, '.cache/agent-notifier/waiting/s1')
+  addWaiting(previous, { actor: '', tool: 'Bash' })
+  // 移動元か移動先を最初に調べた直後に目印を移動して競合を再現する
+  const preload = join(tmp, 'move-wait.cjs')
+  writeFileSync(preload, `
+    const fs = require('node:fs')
+    const previous = ${JSON.stringify(previous)}
+    const root = ${JSON.stringify(dirname(waitPath(tmp)))}
+    const exists = fs.existsSync
+    fs.existsSync = (path) => {
+      const found = exists(path)
+      if ((path === previous || path === root) && exists(previous)) {
+        fs.mkdirSync(root, { recursive: true })
+        fs.renameSync(previous, ${JSON.stringify(waitPath(tmp))})
+      }
+      return found
+    }
+    require('node:module').syncBuiltinESMExports()
+  `)
+  await runHook({ hook_event_name: 'PostToolUse', session_id: 's1', cwd: '/x', tool_name: 'Bash' }, tmp, { NODE_OPTIONS: `--require="${preload}"` })
+  assert.equal(existsSync(previous), false)
+  assert.deepEqual(events(), ['resume'])
+  assert.equal(marks(), null)
+})
+
 test('知らないエージェントの名前で呼ばれたら、何も送らない', async (t) => {
   const { server, received, port } = await receiver()
   t.after(() => server.close())

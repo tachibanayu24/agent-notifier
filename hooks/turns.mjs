@@ -12,22 +12,27 @@ const KEEP_MS = 7 * 24 * 3600_000
 
 const timeOf = (name) => Number(name.split('-')[0])
 
-/** 記録を古い順に返す。無ければ空 */
-function entries(dir) {
+function namesIn(dir) {
   try {
-    return readdirSync(dir).sort((a, b) => timeOf(a) - timeOf(b))
+    return readdirSync(dir)
   } catch {
     return []
   }
 }
 
+/** 記録を古い順に返す。無ければ空 */
+const entries = (dir) => namesIn(dir).sort((a, b) => timeOf(a) - timeOf(b))
+
 /** `at` に始まったフックの出来事を書き残す。書けなくても、出来事は送れるように、失敗を無視する */
-export function recordTurn(dir, event, at) {
+export function recordTurn(dir, event, at, roots) {
   try {
     privateDir(dir)
     closeSync(openSync(join(dir, `${at}-${process.pid}.${event}`), 'w', 0o600))
     for (const name of entries(dir).slice(0, -1)) rmSync(join(dir, name), { force: true })
-    if (event === 'end') forgetOld(dirname(dir))
+    // セッション終了のフックがないエージェントでも開始時に古い記録を消す
+    if (event === 'start' || event === 'end') {
+      for (const root of roots ?? [dirname(dir)]) forgetOld(root)
+    }
   } catch {
     // 順序を比べられないだけ
   }
@@ -44,7 +49,7 @@ export function lastTurn(dir) {
 
 /** 長いあいだ出来事の無いセッションの記録を消す（終わったか、終わりを送れずに落ちた） */
 function forgetOld(root) {
-  for (const name of readdirSync(root)) {
+  for (const name of namesIn(root)) {
     try {
       if (Date.now() - statSync(join(root, name)).mtimeMs > KEEP_MS) rmSync(join(root, name), { recursive: true, force: true })
     } catch {
