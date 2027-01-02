@@ -7,6 +7,27 @@ import org.junit.Test
 
 class FcmEventTest {
     @Test
+    fun sameIdOnDifferentMachinesAndAgentsHasSeparateNotificationsAndClocks() {
+        val data = mapOf("type" to "notify", "kind" to "wait", "session_id" to "s", "agent" to "claude", "at" to "10")
+        val first = data + ("machine" to "mini:1")
+        val events = listOf(first, first + ("machine" to "mini"), first + ("agent" to "codex"), first - "agent", data)
+            .map { FcmEvent.parse(it)!! }
+        val keys = events.map { (planNotifications(it).single() as NotificationAction.Show).key }
+        assertEquals(5, keys.distinct().size)
+        assertEquals(notificationKey("s", NotifyKind.Wait), keys.last())
+        val times = events.fold(emptyMap<String, LastEvent>()) { previous, event -> rememberEventTime(previous, event) }
+        assertEquals(5, times.size)
+        val sync = FcmEvent.parse(first + mapOf("type" to "sync", "state" to "ended"))!!
+        assertEquals(events.first().orderKey, sync.orderKey)
+        assertEquals(listOf(NotificationAction.Cancel(keys.first(), 10L)), planNotifications(sync))
+        val done = FcmEvent.parse(first + ("kind" to "done"))!!
+        assertEquals(NotificationAction.Cancel(keys.first(), 10L), planNotifications(done).first())
+        val help = FcmEvent.parse(first + ("kind" to "help"))!!
+        assertNotEquals(sync.orderKey, help.orderKey)
+        assertEquals(keys.first().tag, (planNotifications(help).single() as NotificationAction.Show).key.tag)
+    }
+
+    @Test
     fun helpAndSessionEventsHaveSeparateClocks() {
         val help = FcmEvent.Notify(NotifyKind.Help, "t", "B", null, "s1", at = 30, eventId = "b")
         val times = rememberEventTime(mapOf("s1" to LastEvent(10)), help)

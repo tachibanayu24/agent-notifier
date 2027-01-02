@@ -1,6 +1,6 @@
 // 端末へ送る FCM の data メッセージを組み立てる。
 
-import type { State } from './events.ts'
+import { sessionFields, type SessionIdentity, type State } from './events.ts'
 import type { Notification } from './notification.ts'
 
 export interface Message {
@@ -34,12 +34,12 @@ export const notifyData = (notification: Notification, { id, at, seq }: Origin):
  * 状態を伝えず、一覧を取り直させるだけの data。
  * 時刻を付けると、端末がそのセッションの出来事として覚え、まだ届いていない通知を古いものとして捨てる
  */
-export const refreshData = (sessionId: string): Record<string, string> => ({ type: 'sync', session_id: sessionId, state: 'unchanged' })
+export const refreshData = (session: SessionIdentity): Record<string, string> => ({ type: 'sync', ...sessionFields(session), state: 'unchanged' })
 
 /** セッションの状態を伝える data */
-export const syncData = (sessionId: string, state: State | 'ended', { id, at, seq }: Origin): Record<string, string> => ({
+export const syncData = (session: SessionIdentity, state: State | 'ended', { id, at, seq }: Origin): Record<string, string> => ({
   type: 'sync',
-  session_id: sessionId,
+  ...sessionFields(session),
   state,
   at: String(at),
   event_id: id,

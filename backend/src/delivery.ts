@@ -1,5 +1,6 @@
 // 出来事の反映と同時に D1 に書いた知らせ（sessions.ts の Pending）を、送れるまで送る。
 
+import { sessionFields } from './events.ts'
 import type { Notification } from './notification.ts'
 import { messageOf } from './messages.ts'
 import { push, retrySoon, sleep, waitFor, type Delivery, type PushEnv } from './push.ts'
@@ -11,7 +12,14 @@ type Later = (work: Promise<unknown>) => void
 /** D1 が失敗したあと、もう一度試すまでの長さ */
 const D1_RETRY_MS = 10_000
 
-const read = (pending: Pending) => JSON.parse(pending.json) as Unsent
+function read(pending: Pending): Unsent {
+  const unsent = JSON.parse(pending.json) as Unsent
+  // 移行前の通知にはマシンが無い。終了記録には送信元が残っていないので旧形式のまま送る
+  if (pending.table === 'sessions' && unsent.data.machine === undefined) {
+    unsent.data = { ...unsent.data, ...sessionFields(pending) }
+  }
+  return unsent
+}
 
 /** 呼び出しと利用枠にはフックの時刻が無いので、バックエンドで順序を決める。再送には最初に決めた値を使う */
 export async function notificationOrder(db: D1Database, now: number) {

@@ -20,7 +20,7 @@ data class SessionsResponse(
 @Serializable
 data class Session(
     @SerialName("session_id") val sessionId: String,
-    val machine: String,
+    val machine: String = "",
     /** そのマシンを表す色（`#rrggbb`）。フックの設定に無ければ null */
     @SerialName("machine_color") val machineColor: String? = null,
     /** セッションを動かしているエージェント（`claude`、`codex` など）。古いフックが送ったものは null */
@@ -35,9 +35,17 @@ data class Session(
     /** 本人が対応するまで残る通知（`[WAIT]`、`[FAIL]`）を、最後の出来事で出したか。前のバージョンのバックエンドでは null */
     val notice: Boolean? = null,
 ) {
+    val key: String get() = sessionKey(machine, agent, sessionId)
+
     /** 端末に `[WAIT]` か `[FAIL]` を残しておくか。分からなければ、消してよいのは実行中のときだけ */
     val hasNotice: Boolean get() = notice ?: (state != SessionState.Working)
 }
+
+const val SESSION_PREFIX = "session:"
+
+// マシン名には区切り文字も使える。区切り文字を含まないエージェント名と ID を先に並べる
+fun sessionKey(machine: String, agent: String?, sessionId: String): String =
+    "$SESSION_PREFIX${agent.orEmpty()}:$sessionId:$machine"
 
 @Serializable(with = SessionStateSerializer::class)
 enum class SessionState(val wire: String) {

@@ -119,11 +119,12 @@ export const hasFutureTime = (event: HookEvent, now: number) =>
 export function parseEvent(body: unknown): HookEvent | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>
-  const machine = machineName(b.machine)
+  // 古いフックが省いたマシンは、名前の分かるマシンと同じ行にしない
+  const machine = b.machine == null ? '' : machineName(b.machine)
   const session_id = sessionId(b.session_id)
   const cwd = cutText(b.cwd, LIMITS.cwd)
   const event = EVENTS.find((e) => e === b.event)
-  if (!machine || !session_id || !cwd || !event) return null
+  if (machine === null || !session_id || !cwd || !event) return null
   return {
     id: eventId(b.id),
     machine,
@@ -179,9 +180,16 @@ const LABELS = { done: '[DONE]', wait: '✋ [WAIT]', fail: '⚠️ [FAIL]', help
 
 function titleFor(label: keyof typeof LABELS, place: Place, machineCount: number): string {
   const name = place.workspace ?? place.cwd.split('/').filter(Boolean).pop() ?? place.machine
-  const machine = machineCount > 1 ? ` · ${place.machine}` : ''
+  const machine = machineCount > 1 && place.machine ? ` · ${place.machine}` : ''
   return `${LABELS[label]} ${clip(name, LIMITS.workspace)}${machine}`
 }
+
+// 古いアプリも読む session_id は変えず、通知とそれを消す知らせに同じ送信元を付ける
+export type SessionIdentity = Pick<HookEvent, 'machine' | 'agent' | 'session_id'>
+
+export const sessionFields = ({ machine, agent, session_id }: SessionIdentity) => ({
+  machine, session_id, ...(agent ? { agent } : {}),
+})
 
 export function notificationFor(e: HookEvent, machineCount: number): Notification | null {
   let label: 'done' | 'wait' | 'fail'
@@ -199,8 +207,7 @@ export function notificationFor(e: HookEvent, machineCount: number): Notificatio
     title: titleFor(label, e, machineCount),
     body: cut(e.message) || LABELS[label].replace(/^.*\[|\]$/g, ''),
     url: e.url ?? '',
-    session_id: e.session_id,
-    ...(e.agent === null ? {} : { agent: e.agent }),
+    ...sessionFields(e),
   }
 }
 
@@ -266,6 +273,7 @@ export function callNotification(call: CallName, c: CallRequest, machineCount: n
     body: cut(c.message),
     url: c.url ?? '',
     session_id: call === 'help' ? (c.session_id ?? `help:${c.machine}:${placeOf(c.cwd)}`) : `note:${id}`,
+    ...(call === 'help' && c.session_id ? { machine: c.machine } : {}),
     ...(c.agent === null ? {} : { agent: c.agent }),
   }
 }

@@ -124,15 +124,15 @@ export const agy = {
   // スマホから開ける先が無い
   url: () => null,
   hurried: () => false,
-  open(input, event, { home }) {
+  open(input, event, where) {
     const process = findAncestor([agy.command])
     const args = process === null ? '' : processArgs(process.pid)
     if (isHeadless(args)) return false
     // 共有サーバーは、起動したときに過去の会話を読み込んで、その開始を知らせる。人が始めたセッションではない
     if (event === 'start' && isServer(args)) return false
     // セッションの終わりにフックが届かないので、プロセスが終わったことで、セッションが終わったと分かるようにする
-    remember(trackedDir(home, agy.id), input.session_id, process)
+    remember(trackedDir(where, agy.id), input.session_id, process)
     return { name: null }
   },
-  aliveSessionIds: ({ home }) => aliveTrackedSessionIds(trackedDir(home, agy.id)),
+  aliveSessionIds: (where) => aliveTrackedSessionIds(trackedDir(where, agy.id)),
 }

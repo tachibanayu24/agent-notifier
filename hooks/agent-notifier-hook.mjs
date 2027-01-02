@@ -13,17 +13,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
 import { afterAnswer, afterTurn } from './decide.mjs'
-import { MESSAGE_LIMIT, RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, loadConfig, machineName, readWaiting, sequence, setDeadline, stamp, stoppedByUser, takeWaiting, validSessionId, workspaceTitle } from './lib.mjs'
+import { MESSAGE_LIMIT, RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, inheritCache, loadConfig, machineCache, machineName, readWaiting, removeIfEmpty, sequence, setDeadline, stamp, stoppedByUser, takeWaiting, validSessionId, waitingDir, waitingRoot, workspaceTitle } from './lib.mjs'
 import { lastTurn, recordTurn } from './turns.mjs'
 
 const home = process.env.HOME || homedir()
-const where = { home, env: process.env }
 const CONFIG = process.env.AGENT_NOTIFIER_ENV || join(home, '.config/agent-notifier/env')
-// 確認待ちのセッションの目印。セッションごとのディレクトリに、待っているサブエージェントとツールを 1 件 1 ファイルで置く
-// （lib.mjs の readWaiting）。ツールが動くたびにバックエンドへ送らずに済ませるために手元に置く
-const WAITING = join(home, '.cache/agent-notifier/waiting')
-// 本体の手番が始まった、止まったことの記録（turns.mjs）
-const TURNS = join(home, '.cache/agent-notifier/turns')
+const cache = join(home, '.cache/agent-notifier')
 /** 本体の手番が止まったことを表す出来事 */
 const STOPPED = ['stop', 'fail', 'end']
 
@@ -68,17 +63,45 @@ async function post(url, secret, body, timeouts, deadline) {
   return res
 }
 
+function settings() {
+  const config = loadConfig(CONFIG)
+  const url = backendUrl(config)
+  const machine = config && machineName(config)
+  if (!url || !config.AGENT_NOTIFIER_SHARED_SECRET || !machine) return null
+  return { config, url, where: { home, env: process.env, machine } }
+}
+
 async function main() {
   // フックが始まった時刻。出来事の時刻は、目印を変えたあとに取り直す
   const at = Date.now()
   const startedSeq = sequence()
   const agent = AGENTS[process.argv[2] ?? 'claude']
   if (!agent) return
-  const raw = agent.notified && process.argv.length > 3 ? agent.notified(JSON.parse(process.argv[3]), where) : await readStdin()
+  // Codex の notify は、手番の記録を読むまでセッション ID が分からない
+  const notified = agent.notified && process.argv.length > 3
+  const early = notified ? settings() : null
+  if (notified && !early) return
+  const raw = notified ? agent.notified(JSON.parse(process.argv[3]), early.where) : await readStdin()
   received = raw
   const input = agent.normalize ? agent.normalize(raw) : raw
   if (!validSessionId(input?.session_id)) return
-  const marker = join(WAITING, input.session_id)
+  const previous = join(cache, 'waiting', input.session_id)
+  const root = waitingRoot(home, agent.id, input.session_id)
+  // ほかのフックが確認の途中で目印を移動しても見落とさないように移動元から調べる
+  if (!existsSync(previous) && !existsSync(root) && !agent.eventFor(input, null)) return
+
+  const target = early ?? settings()
+  if (!target) return
+  const marker = inheritCache(previous, waitingDir(target.where, agent.id, input.session_id))
+  try {
+    await handle(agent, input, target, marker, at, startedSeq)
+  } finally {
+    // 待ちが解けたあとのツールの実行で、毎回設定を読まずに済むようにする
+    if (!existsSync(marker)) removeIfEmpty(root)
+  }
+}
+
+async function handle(agent, input, { config, url, where }, marker, at, startedSeq) {
   const waiting = readWaiting(marker)
   const event = agent.eventFor(input, waiting)
   if (!event) return
@@ -93,7 +116,7 @@ async function main() {
 
   // 確認待ちの本文は、目印に書くので先に作る。ほかの本文（会話記録を読むものがある）は、送ると決まってから作る
   let message = event === 'wait' || event === 'request' ? agent.messageFor(input, event) : null
-  // 確認待ちの目印は、設定やプロセスを調べる前に書く。並んで動く、ほかの待ちの答えのフックが、この待ちを見落とさないように
+  // 確認待ちの目印は、プロセスを調べる前に書く。並んで動く、ほかの待ちの答えのフックが、この待ちを見落とさないように
   let added = null
   let addedAt = null
   if (event === 'wait' || event === 'request') {
@@ -111,11 +134,8 @@ async function main() {
   }
   const cancel = () => added && dropWaiting(marker, added)
 
-  const config = loadConfig(CONFIG)
-  const url = backendUrl(config)
-  if (!url || !config.AGENT_NOTIFIER_SHARED_SECRET || !machineName(config)) return cancel()
-
-  const turns = join(TURNS, input.session_id)
+  const turnsRoot = join(machineCache(where), 'turns')
+  const turns = inheritCache(join(cache, 'turns', input.session_id), join(turnsRoot, agent.id, input.session_id))
   const session = agent.open(input, event, where, at)
   if (session === false) return cancel()
 
@@ -148,7 +168,9 @@ async function main() {
     // 終わりを `notify` で知らされる手番の終わりは、その手番が始まったすぐあとに起きたことにする
     // （知らせが遅れて、次の手番が始まったあとに動いても、次の手番の終わりと取り違えないように）
     const startedAt = input.started_at ? input.started_at + 1 : at
-    recordTurn(turns, event, startedAt)
+    // セッション終了時は同じマシンの全エージェントの古い記録を消す
+    const roots = event === 'end' ? Object.keys(AGENTS).map((id) => join(turnsRoot, id)) : undefined
+    recordTurn(turns, event, startedAt, roots)
     // 次の手番がもう始まっていたら、その手番でできた待ちを片付けない
     const last = lastTurn(turns)
     if (last.at > startedAt) clearWaitingExcept(marker, waiting?.filter((w) => w.at < last.at), keeps)

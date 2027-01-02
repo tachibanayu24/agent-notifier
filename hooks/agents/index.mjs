@@ -38,7 +38,7 @@
 // 本体の手番が終わってもサブエージェントが動き続けるエージェントは、定義に `subagentsOutliveTurn: true` を足す。
 // 本体の手番が止まっているあいだに確認待ちに答えが出たら、実行中ではなく待機に戻す。
 // agent_id のある入力は、確認待ちとその答えだけを送る（サブエージェントの始まりと終わりは、セッションの手番ではない）。
-// `where` は `{home, env}`。
+// `where` は `{home, env, machine}`。
 
 import { findAncestor } from '../lib.mjs'
 import { agy } from './agy.mjs'

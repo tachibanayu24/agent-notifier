@@ -8,7 +8,7 @@ import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { autoReviewed, codex, eventFor, isDaemon, isHeadless, isReview, reviewMessage, turnSeconds, waitMessage, waitingFor } from '../agents/codex.mjs'
 import { aliveSessionIds } from '../agents/index.mjs'
-import { addWaiting, aliveTrackedSessionIds, announceWaiting, answered, clearWaitingExcept, findAncestor, readWaiting, remember, takeWaiting } from '../lib.mjs'
+import { addWaiting, aliveTrackedSessionIds, announceWaiting, answered, clearWaitingExcept, findAncestor, machineCache, readWaiting, remember, takeWaiting, waitingDir } from '../lib.mjs'
 import { recordTurn } from '../turns.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), '..', 'agent-notifier-hook.mjs')
@@ -268,7 +268,7 @@ test('プロセスの分からないセッションは、終わりの出来事�
 })
 
 test('生きているセッションはエージェントごとに分け、一覧が分からないエージェントは入れない', () => {
-  const where = { home: tmp, env: {} }
+  const where = { home: tmp, env: {}, machine: 'm' }
   // Claude Code を使っていないマシンでも、Codex の一覧は送る
   assert.deepEqual(aliveSessionIds(where), { codex: [], agy: [] })
   mkdirSync(join(tmp, '.claude/sessions'), { recursive: true })
@@ -284,6 +284,9 @@ test('書き残したセッションのディレクトリが読めないとき�
 })
 
 // ---- 実際にフックを動かす ----
+
+const cache = () => machineCache({ home: tmp, machine: 'm' })
+const marker = () => waitingDir({ home: tmp, machine: 'm' }, 'codex', 's1')
 
 async function setup(t) {
   const received = []
@@ -345,7 +348,7 @@ test('始まりから終わりまでを送り、動いているあいだだけ�
   // このマシンを ChatGPT アプリにつないでいないので、開く先は無い。起動した側の Claude Code のセッションを開かせない
   assert.ok(received.every((b) => b.url === null))
   assert.ok(received.every((b) => b.agent === 'codex'))
-  assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/sessions/codex/s1.json')))
+  assert.ok(!existsSync(join(cache(), 'sessions/codex/s1.json')))
 })
 
 test('本体とサブエージェントが同時に待っているときは、最後の 1 つに答えが出るまで再開としない', async (t) => {
@@ -359,10 +362,10 @@ test('本体とサブエージェントが同時に待っているときは、�
   ])
   // b に答えが出たら、通知に出ている b の本文を、まだ待っている a の本文で出し直す
   assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'a の理由'], ['wait', 'b の理由'], ['wait', 'a の理由']])
-  assert.deepEqual(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')).map(({ actor, tool }) => [actor, tool]), [['a', 'Bash']])
+  assert.deepEqual(readWaiting(marker()).map(({ actor, tool }) => [actor, tool]), [['a', 'Bash']])
   await run([{ ...bash, hook_event_name: 'PostToolUse', agent_id: 'a' }])
   assert.deepEqual(received.map((b) => b.event), ['wait', 'wait', 'wait', 'resume'])
-  assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/waiting/s1')))
+  assert.ok(!existsSync(marker()))
 })
 
 // Codex 0.180.0 の `/review` の入力から取った形。フックの session_id は元のセッション、会話記録と `notify` の thread-id は
@@ -422,7 +425,7 @@ test('/review のあいだに届いた、残っているサブエージェント
 })
 
 test('同じ /review の notify が同時に届いても 1 回だけ通し、次の /review を消さない', () => {
-  const where = { home: tmp, env: {} }
+  const where = { home: tmp, env: {}, machine: 'm' }
   const [first, second] = [review('r1'), review('r2')]
   codex.open(first.prompt, 'prompt', where)
   const input = codex.notified(first.done, where)
@@ -435,7 +438,7 @@ test('同じ /review の notify が同時に届いても 1 回だけ通し、次
 })
 
 test('ほかのセッションの入力や終わりで、/review を忘れない', () => {
-  const where = { home: tmp, env: {} }
+  const where = { home: tmp, env: {}, machine: 'm' }
   const { prompt, done } = review()
   codex.open(prompt, 'prompt', where)
   codex.open({ session_id: 's2', transcript_path: transcript(meta()) }, 'stop', where)
@@ -458,7 +461,7 @@ test('会話記録を残さない、Codex が自分で使うセッションは�
     { session_id: 's1', cwd: '/', transcript_path: null, hook_event_name: 'Stop', last_assistant_message: '{"suggestions":[]}' },
   ])
   assert.equal(received.length, 0)
-  assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/sessions/codex/s1.json')))
+  assert.ok(!existsSync(join(cache(), 'sessions/codex/s1.json')))
 })
 
 // `sqlite3` コマンドが無い環境では、つないだ記録を作れない（フックは URL を付けずに動く）
@@ -541,7 +544,7 @@ test('同時に届いた確認待ちを、互いに上書きしない', async (t
   })
   await Promise.all(['a', 'b', 'c', 'd'].map((id) => hook(wait(id))))
   assert.equal(received.length, 4)
-  assert.deepEqual(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')).map((w) => w.actor).sort(), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(readWaiting(marker()).map((w) => w.actor).sort(), ['a', 'b', 'c', 'd'])
 })
 
 /** 権限の下 3 桁 */
@@ -596,7 +599,7 @@ test('サブエージェントが指示を受けても、ほかのサブエー�
     { ...base, hook_event_name: 'Stop', agent_id: 'b' },
   ])
   assert.deepEqual(received.map((b) => b.event), ['wait'])
-  assert.deepEqual(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')).map((w) => w.actor), ['a'])
+  assert.deepEqual(readWaiting(marker()).map((w) => w.actor), ['a'])
 })
 
 test('答えを待たずに終わる質問は、本人の次の入力まで確認待ちのままにする', async (t) => {
@@ -610,17 +613,17 @@ test('答えを待たずに終わる質問は、本人の次の入力まで確�
     { ...base, hook_event_name: 'Stop', last_assistant_message: '質問しました' },
   ])
   assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'どちらにしますか']])
-  assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')).length, 1)
+  assert.equal(readWaiting(marker()).length, 1)
   await run([{ ...base, hook_event_name: 'UserPromptSubmit' }, { ...base, hook_event_name: 'Stop' }])
   assert.deepEqual(received.map((b) => b.event), ['wait', 'prompt', 'stop'])
-  assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')), null)
+  assert.equal(readWaiting(marker()), null)
 })
 
 test('質問のあとも作業を続けてから終わった手番は、最後の発言で確認待ちを送り直す', async (t) => {
   // モデルは、答えを待たずに、仮定を置いて作業を続けることがある。終わったことが伝わらないと、完了に気づけない
   const { received, run } = await setup(t)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
-  const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
+  const dir = marker()
   await run([{ ...base, hook_event_name: 'PreToolUse', tool_name: 'request_user_input_async', tool_input: { questions: [{ title: 'どの DB にしますか' }] } }])
   // 質問を 1 分前に出したことにする（待ちができた時刻は、ファイルの名前にある）
   const [file] = readdirSync(dir)
@@ -667,7 +670,7 @@ test('サブエージェントが待っているあいだに本体が止まっ�
 test('本体が止まっても、サブエージェントの確認待ちの本文を、本体の最後の発言に変えない', async (t) => {
   const { received, run } = await setup(t)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
-  const dir = join(tmp, '.cache/agent-notifier/waiting/s1')
+  const dir = marker()
   const stop = { ...base, hook_event_name: 'Stop', last_assistant_message: '任せました' }
   await run([subagentWait().ask])
   const [file] = readdirSync(dir)
@@ -782,22 +785,22 @@ test('前の手番の終わりが遅れて、次の入力が確認待ちを先�
 test('求めているあいだに本人が止めた許可は、確認待ちとして送らない', async (t) => {
   const { received, run } = await setup(t)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1', tool_name: 'Bash', tool_input: {} }
-  const turns = join(tmp, '.cache/agent-notifier/turns/s1')
+  const turns = join(cache(), 'turns/codex/s1')
   // 目印を書くのが遅れて、止めた手番のフックが片付けられなかった
   const slow = run([{ ...base, hook_event_name: 'PermissionRequest' }], slowed())
   await reached()
   recordTurn(turns, 'stop', Date.now())
   await slow
   assert.deepEqual(received, [])
-  assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')), null)
+  assert.equal(readWaiting(marker()), null)
 })
 
 test('遅れた /review の終わりで、次の手番の確認待ちを片付けない', async (t) => {
   const { received, run } = await setup(t)
   const { prompt, done } = review()
   await run([prompt])
-  const [name] = readdirSync(join(tmp, '.cache/agent-notifier/codex-reviews'))
-  const path = join(tmp, '.cache/agent-notifier/codex-reviews', name)
+  const [name] = readdirSync(join(cache(), 'codex-reviews'))
+  const path = join(cache(), 'codex-reviews', name)
   const saved = readFileSync(path)
   const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't2', tool_name: 'Bash', tool_input: {} }
   await run([{ ...base, hook_event_name: 'UserPromptSubmit' }, { ...base, hook_event_name: 'PermissionRequest' }])
@@ -871,7 +874,7 @@ test('許可を断られて終わったサブエージェントの確認待ち�
     received.length = 0
     await run([subagentWait(ended).ask, { ...base, hook_event_name: 'Stop' }])
     assert.deepEqual(received.map((b) => b.event), ['wait', 'stop'])
-    assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')), null)
+    assert.equal(readWaiting(marker()), null)
   }
 })
 
@@ -929,7 +932,7 @@ test('先に届いた確認待ちに答えが出ても、通知に出ている�
     { ...base, hook_event_name: 'PostToolUse', agent_id: 'a' },
   ])
   assert.deepEqual(received.map((b) => [b.event, b.message]), [['wait', 'a の理由'], ['wait', 'b の理由']])
-  assert.deepEqual(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')).map((w) => w.actor), ['b'])
+  assert.deepEqual(readWaiting(marker()).map((w) => w.actor), ['b'])
 })
 
 test('codex exec は送らない', async (t) => {
@@ -948,13 +951,13 @@ test('自動レビュアーに回る許可では、何も送らず、確認待�
     { ...base, transcript_path, hook_event_name: 'PostToolUse' },
   ])
   assert.equal(received.length, 0)
-  assert.equal(readWaiting(join(tmp, '.cache/agent-notifier/waiting/s1')), null)
+  assert.equal(readWaiting(marker()), null)
 })
 
 test('Claude Code の出来事にも、動いている Codex のセッションを付ける', async (t) => {
   const { received, run } = await setup(t)
   await run([{ session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), hook_event_name: 'SessionStart' }])
-  const path = join(tmp, '.cache/agent-notifier/sessions/codex/s1.json')
+  const path = join(cache(), 'sessions/codex/s1.json')
   // 起動したものは終わっているので、このテストのプロセスに書き換えて、動いていることにする
   writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), pid: process.pid, procStart: '' }))
   await new Promise((resolve) => {
@@ -963,4 +966,25 @@ test('Claude Code の出来事にも、動いている Codex のセッション�
     child.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'c1', cwd: '/x' }))
   })
   assert.deepEqual(received.at(-1).alive, { claude: [], codex: ['s1'], agy: [] })
+})
+
+test('同じホームでも別のマシンの手番の終わりで、サブエージェントの答えを待機に戻さない', async (t) => {
+  const { received, run } = await setup(t)
+  const base = { session_id: 's1', cwd: '/x', transcript_path: transcript(meta()), turn_id: 't1' }
+  await run([{ ...base, hook_event_name: 'Stop' }])
+  const other = join(tmp, 'other')
+  writeFileSync(other, readFileSync(join(tmp, '.config/agent-notifier/env'), 'utf8').replace('MACHINE=m', 'MACHINE=n'))
+  const { ask, ran } = subagentWait()
+  await run([ask, ran], { AGENT_NOTIFIER_ENV: other })
+  assert.deepEqual(received.map((b) => [b.machine, b.event]), [['m', 'stop'], ['n', 'wait'], ['n', 'resume']])
+})
+
+test('同じホームでも別のマシンのセッションやレビューを一覧や通知に含めない', () => {
+  const first = { home: tmp, env: {}, machine: 'm' }
+  const other = { ...first, machine: 'n' }
+  const { prompt, done } = review()
+  codex.open(prompt, 'prompt', first)
+  assert.deepEqual(codex.aliveSessionIds(other), [])
+  assert.equal(codex.notified(done, other), null)
+  assert.equal(codex.notified(done, first)?.session_id, 's1')
 })

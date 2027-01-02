@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { machineCache, waitingDir } from '../lib.mjs'
+import { recordTurn } from '../turns.mjs'
 import { agy, eventFor, isHeadless, isServer, lastMessage, messageFor, normalize, turnSeconds } from '../agents/agy.mjs'
 import { AGENTS } from '../agents/index.mjs'
 
@@ -178,8 +180,26 @@ test('手番の始まりから終わりまでを、Antigravity の出来事と�
   ])
   assert.equal(received.at(-1).cwd, '/work/app')
   assert.ok(received.at(-1).turn_seconds >= 120)
-  assert.ok(existsSync(join(tmp, '.cache/agent-notifier/sessions/agy/c1.json')))
+  assert.ok(existsSync(join(machineCache({ home: tmp, machine: 'm' }), 'sessions/agy/c1.json')))
 })
+
+for (const [when, agent, input] of [
+  ['Antigravity のセッション開始時', 'agy', () => raw('SessionStart')],
+  ['Claude Code のセッション終了時', 'claude', () => ({ hook_event_name: 'SessionEnd', session_id: 's1', cwd: '/x' })],
+]) {
+  test(`${when}に Antigravity の手番記録のうち 7 日を過ぎたものだけを消す`, async (t) => {
+    const { hook } = await setup(t)
+    const root = join(machineCache({ home: tmp, machine: 'm' }), 'turns/agy')
+    for (const days of [6, 8]) {
+      const dir = join(root, `day${days}`)
+      const at = Date.now() - days * 24 * 3600_000
+      recordTurn(dir, 'stop', at)
+      utimesSync(dir, new Date(at), new Date(at))
+    }
+    await hook(input(), [agent])
+    assert.deepEqual(readdirSync(root).sort(), agent === 'agy' ? ['c1', 'day6'] : ['day6'])
+  })
+}
 
 test('送らない入力でも、設定の無いマシンでも、読めない入力でも、返事を返す', async (t) => {
   const { received, hook } = await setup(t)
@@ -195,7 +215,7 @@ test('人が向き合っていないセッションと、設定の無いマシ�
   writeFileSync(join(tmp, '.config/agent-notifier/env'), '')
   await hook(raw('PreToolUse', question))
   assert.equal(received.length, 0)
-  assert.ok(!existsSync(join(tmp, '.cache/agent-notifier/waiting/c1')))
+  assert.ok(!existsSync(waitingDir({ home: tmp, machine: 'm' }, 'agy', 'c1')))
 })
 
 test('ほかのエージェントのフックは、標準出力に何も出さない', async (t) => {

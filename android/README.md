@@ -86,6 +86,8 @@ data/
 
 Either one makes the widgets sync. Otherwise the widgets sync when added and every 15 minutes (WorkManager).
 
+Notifications, event history and list rows use the machine name, agent and session ID together. A message without a `machine` field uses the old ID alone, even if it has an agent. On refresh, a legacy wait stays while any session with that ID still has a notice. A new message with an empty `machine` field belongs to the unknown machine.
+
 FCM doesn't guarantee order and can deliver a message twice, so both look at the time (`at`) and the ID (`event_id`) of the event.
 
 - The last event applied is remembered per session (`EventTimes`). A message about an earlier event, or about one already applied, neither posts nor removes that session's notifications.

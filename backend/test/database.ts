@@ -5,10 +5,13 @@ import { DatabaseSync } from 'node:sqlite'
 const roundTrip = () => new Promise(setImmediate)
 
 /** D1 と同じ形で使える、メモリ上の SQLite。マイグレーションを順に当てる */
-export function memoryDatabase() {
+export function memoryDatabase(beforeMigration?: (file: string, sqlite: DatabaseSync) => void) {
   const sqlite = new DatabaseSync(':memory:')
   const dir = new URL('../migrations/', import.meta.url)
-  for (const file of readdirSync(dir).sort()) sqlite.exec(readFileSync(new URL(file, dir), 'utf8'))
+  for (const file of readdirSync(dir).sort()) {
+    beforeMigration?.(file, sqlite)
+    sqlite.exec(readFileSync(new URL(file, dir), 'utf8'))
+  }
   const statement = (sql: string, values: unknown[] = []) => {
     const all = () => ({ results: sqlite.prepare(sql).all(...(values as never[])).map((row) => ({ ...row })) })
     return {

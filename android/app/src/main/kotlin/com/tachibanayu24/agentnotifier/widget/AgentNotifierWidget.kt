@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -117,7 +118,7 @@ private fun Count(count: Int, label: String, color: Color) {
 @Composable
 private fun Body(rows: List<WidgetRow>) {
     LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-        items(rows, itemId = { it.sessionId.hashCode().toLong() }) { SessionRow(it) }
+        items(rows) { row -> key(row.sessionKey) { SessionRow(row) } }
     }
 }
 
