@@ -5,10 +5,7 @@
 
 import { closeSync, openSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { privateDir } from './lib.mjs'
-
-/** 終わりの記録は、遅れて動いたフックが見るので残す。出来事の無いまま、この長さ（ミリ秒）がたったら消す */
-const KEEP_MS = 7 * 24 * 3600_000
+import { expired, privateDir } from './lib.mjs'
 
 const timeOf = (name) => Number(name.split('-')[0])
 
@@ -51,7 +48,7 @@ export function lastTurn(dir) {
 function forgetOld(root) {
   for (const name of namesIn(root)) {
     try {
-      if (Date.now() - statSync(join(root, name)).mtimeMs > KEEP_MS) rmSync(join(root, name), { recursive: true, force: true })
+      if (expired(statSync(join(root, name)).mtimeMs, Date.now())) rmSync(join(root, name), { recursive: true, force: true })
     } catch {
       // ほかのフックが消した
     }

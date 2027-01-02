@@ -105,26 +105,21 @@ private fun AccountCell(account: UsageAccountRow, modifier: GlanceModifier) {
 /** 枠 1 つ分。名前、割合と見込み、ゲージ、残り時間の順 */
 @Composable
 private fun WindowBlock(window: UsageWindowRow) {
-    val color = when (window.level) {
-        UsageLevel.Normal -> Blue
-        UsageLevel.High -> WaitingColor
-        UsageLevel.Critical -> Red
-    }
+    val color = window.level.color()
     Column(modifier = GlanceModifier.fillMaxWidth().padding(top = 5.dp)) {
         Text(text = window.label, maxLines = 1, style = mono(Muted, 9))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(text = "${window.percent}%", maxLines = 1, style = mono(color, 14, bold = true))
-            window.forecast?.let {
+            window.forecastText?.let {
                 Spacer(GlanceModifier.width(4.dp))
-                Text(text = "→$it%", maxLines = 1, style = mono(Red, 9))
+                Text(text = "→$it", maxLines = 1, style = mono(window.forecastLevel?.color(Muted) ?: Muted, 9))
             }
         }
         // 端末の画面のメーターのように、升を並べる。Glance の入れ物は子を 10 個までしか持てないので、升のあいだの余白は升の中に取る
-        val filled = gaugeFilled(window.percent)
         Row(modifier = GlanceModifier.fillMaxWidth().padding(top = 2.dp)) {
             repeat(GAUGE_CELLS) { i ->
                 Box(modifier = GlanceModifier.defaultWeight().height(6.dp).padding(end = 2.dp)) {
-                    Box(modifier = GlanceModifier.fillMaxSize().background(ColorProvider(if (i < filled) color else Rule)), content = {})
+                    Box(modifier = GlanceModifier.fillMaxSize().background(ColorProvider(window.cellColor(i))), content = {})
                 }
             }
         }

@@ -109,3 +109,11 @@ The settings of each kind are in `NotifyKind` (`notification/FcmEvent.kt`). None
 Importance and vibration can't be changed from the app once a channel exists; the user changes them in the system settings. To change them in code, change the channel's ID.
 
 Android bundles an app's notifications into one group. The app makes its own groups, one per kind and agent (`kind:<kind>:<agent>`, or `kind:<kind>` for notifications without an agent such as `[DOWN]`), each with a summary notification, so that a `help` or a `wait` isn't buried in a bundle of `done`. Each notification shows its agent's logo as the large icon. The summary of a group that has become empty is removed on the next message or when the app is opened.
+
+## Usage display
+
+The app and widget truncate the displayed percentage. The original value determines the color (yellow at 70%, red at 90%). Each filled gauge cell turns yellow when its right edge passes 70% and red past 90%.
+
+Once 5% of a window has elapsed, divide the reported percentage by the fraction elapsed at `updated_at` (use the current time if missing). Round to the nearest integer with ties to even. Show yellow from 80%, red from 100% and `999+%` above 999%. After 30 minutes, hide the projection and show a warning. A collector notice takes precedence over the age in the warning.
+
+Time left always uses the current time. Show at least `1m` until reset, then `reset` with zero usage. Elapsed time since a session entered its state or an account was updated reads `now` below 90 seconds, minutes below an hour, hours below 48 hours and days thereafter.

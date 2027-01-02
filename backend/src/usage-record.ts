@@ -4,7 +4,7 @@ import { notificationOrder, pendingAlert, retryFor } from './delivery.ts'
 import { messageOf } from './messages.ts'
 import { push, type PushEnv } from './push.ts'
 import { SENDING_MS } from './sessions.ts'
-import { lastDelivered, latestUsage, usageAlerts, usageBody, withoutUnsent, type Alerted, type UsageAccount } from './usage.ts'
+import { hasReset, lastDelivered, latestUsage, usageAlerts, usageBody, withoutUnsent, type Alerted, type UsageAccount } from './usage.ts'
 
 /** 読んでから書くまでのあいだに、ほかの POST が記録を書き換えていたときに、読み直してやり直す回数 */
 const ATTEMPTS = 5
@@ -97,7 +97,7 @@ export async function retryAlerts(env: PushEnv, now: number): Promise<void> {
   const keys: string[] = []
   for (const [key, entry] of Object.entries(alerted)) {
     if (!entry.unsent || entry.unsent.not_before > now) continue
-    if (entry.resets_at !== null && entry.resets_at <= now) {
+    if (hasReset(entry.resets_at, now)) {
       delete alerted[key]
       continue
     }

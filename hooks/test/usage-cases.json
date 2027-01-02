@@ -1,0 +1,35 @@
+{
+  "levels": [
+    {"used":69.9,"level":"Normal","alert":null},
+    {"used":70,"level":"High","alert":null},
+    {"used":70.1,"level":"High","alert":null},
+    {"used":89.9,"level":"High","alert":null},
+    {"used":90,"level":"Critical","alert":90},
+    {"used":90.1,"level":"Critical","alert":90},
+    {"used":99.9,"level":"Critical","alert":90},
+    {"used":100,"level":"Critical","alert":100},
+    {"used":100.1,"level":"Critical","alert":100}
+  ],
+  "cells": ["Normal","Normal","Normal","Normal","Normal","Normal","Normal","High","High","Critical"],
+  "forecasts": [
+    {"elapsed":899,"used":5,"age":0,"stale":false,"text":null,"level":null},
+    {"elapsed":900,"used":5,"age":0,"stale":false,"text":"100%","level":"Critical"},
+    {"elapsed":901,"used":5,"age":0,"stale":false,"text":"100%","level":"Critical"},
+    {"elapsed":3600,"used":19.9,"age":0,"stale":false,"text":"100%","level":"Critical"},
+    {"elapsed":1980,"used":10.835,"age":0,"stale":false,"text":"98%","level":"High"},
+    {"elapsed":9000,"used":39.5,"age":0,"stale":false,"text":"79%","level":"Normal"},
+    {"elapsed":9000,"used":40,"age":0,"stale":false,"text":"80%","level":"High"},
+    {"elapsed":9000,"used":49.5,"age":0,"stale":false,"text":"99%","level":"High"},
+    {"elapsed":9000,"used":50,"age":0,"stale":false,"text":"100%","level":"Critical"},
+    {"elapsed":7200,"used":41,"age":0,"stale":false,"text":"102%","level":"Critical"},
+    {"elapsed":7200,"used":43,"age":0,"stale":false,"text":"108%","level":"Critical"},
+    {"elapsed":900,"used":49.95,"age":0,"stale":false,"text":"999%","level":"Critical"},
+    {"elapsed":900,"used":50,"age":0,"stale":false,"text":"999+%","level":"Critical"},
+    {"elapsed":900,"used":100,"age":0,"stale":false,"text":"999+%","level":"Critical"},
+    {"elapsed":3600,"used":30,"age":0,"stale":false,"text":"150%","level":"Critical"},
+    {"elapsed":3600,"used":30,"age":1799,"stale":false,"text":"150%","level":"Critical"},
+    {"elapsed":3600,"used":30,"age":1800,"stale":true,"text":null,"level":null},
+    {"elapsed":3600,"used":30,"age":1801,"stale":true,"text":null,"level":null},
+    {"elapsed":3600,"used":30,"age":3600,"stale":true,"text":null,"level":null}
+  ]
+}

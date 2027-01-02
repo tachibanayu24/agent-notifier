@@ -83,7 +83,13 @@ export function latestUsage(saved: UsageAccount[], accounts: UsageAccount[], now
 }
 
 /** 使った割合がこれらのしきい値に届いたら通知する。残りが少ないときと、使い切ったとき */
-export const ALERT_AT = [90, 100]
+const EXHAUSTED = 100
+export const ALERT_AT = [90, EXHAUSTED]
+
+export function hasReset(resetsAt: number | null, now: number): boolean {
+  return resetsAt !== null && resetsAt <= now
+}
+
 /** リセットの時刻がこれより先へ動いたら、枠がリセットされたとみなす。同じ枠でも、取り方によって数分ずれるため */
 const SAME_WINDOW_MS = 10 * 60_000
 
@@ -102,8 +108,8 @@ export function lastDelivered(entry: Alerted[string] | undefined): Threshold | u
 }
 
 export function usageBody({ level, resets_at }: Threshold, now: number): string {
-  const left = resets_at !== null && resets_at > now ? `リセットまで ${span(resets_at - now)}` : null
-  return [level >= 100 ? '枠を使い切りました' : null, left].filter(Boolean).join('。') || `${level}% を使いました`
+  const left = resets_at !== null && !hasReset(resets_at, now) ? `リセットまで ${span(resets_at - now)}` : null
+  return [level >= EXHAUSTED ? '枠を使い切りました' : null, left].filter(Boolean).join('。') || `${level}% を使いました`
 }
 
 const windowKey = (account: string, w: UsageWindow) => [account, w.label, w.scope].filter(Boolean).join(':')
@@ -128,7 +134,7 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
   for (const account of accounts) {
     for (const w of account.windows) {
       // リセットの時刻を過ぎた数字は、取り直せずに残っている前の枠のもの。新しい枠の通知には使わない
-      if (w.resets_at !== null && w.resets_at <= now) continue
+      if (hasReset(w.resets_at, now)) continue
       const key = windowKey(account.name, w)
       const same = windows.get(key)
       if (!same || w.used > same.w.used || (w.used === same.w.used && (w.resets_at ?? 0) > (same.w.resets_at ?? 0))) windows.set(key, { account, w })
@@ -154,7 +160,7 @@ export function usageAlerts(alerted: Alerted, accounts: UsageAccount[], now: num
     })
   }
   for (const [key, entry] of Object.entries(next)) {
-    if (entry.resets_at !== null && entry.resets_at <= now) delete next[key]
+    if (hasReset(entry.resets_at, now)) delete next[key]
   }
   return { alerts, alerted: next }
 }

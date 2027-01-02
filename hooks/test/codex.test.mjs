@@ -988,3 +988,20 @@ test('同じホームでも別のマシンのセッションやレビューを�
   assert.equal(codex.notified(done, other), null)
   assert.equal(codex.notified(done, first)?.session_id, 's1')
 })
+
+test('共通表の期限を過ぎたセッションと手番の記録だけを除く', (t) => {
+  const cases = JSON.parse(readFileSync(new URL('./retention-cases.json', import.meta.url), 'utf8'))
+  const dir = join(tmp, 'sessions')
+  const old = join(tmp, 'turns', 'old')
+  t.mock.method(Date, 'now', () => NOW)
+  for (const { seconds, alive, keepFile } of cases) {
+    const stamp = NOW / 1000 - seconds
+    remember(dir, 'unknown', null)
+    utimesSync(join(dir, 'unknown.json'), stamp, stamp)
+    assert.equal(aliveTrackedSessionIds(dir, () => new Map(), NOW).includes('unknown'), alive)
+    recordTurn(old, 'prompt', 1)
+    utimesSync(old, stamp, stamp)
+    recordTurn(join(tmp, 'turns', 'new'), 'start', NOW)
+    assert.equal(existsSync(old), keepFile)
+  }
+})

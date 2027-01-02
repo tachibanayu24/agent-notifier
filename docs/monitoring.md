@@ -4,12 +4,12 @@ Both are optional. The backend stores and shows what it is sent; what sends it i
 
 ## Usage limits
 
-The usage widget shows, for each account (Claude Code, Codex and so on), how much of each window is used, how long until it resets, and, once 5% of the window has passed, where you'll end up if the current pace would take you over 100%.
+The usage widget shows, for each account (Claude Code, Codex and so on), how much of each window is used, how long until it resets, and the projected usage at reset. See the [display rules](../android/README.md#usage-display).
 
 One machine collects the numbers and sends them with `POST /v1/usage`. Other machines can read the same numbers with `GET /v1/usage`. The request body is described in [backend/README.md](../backend/README.md). The backend writes only when the content changed.
 
 - When a window reaches 90% and 100%, a notification titled `[90%] account window` is sent (the account is `accounts[].name`, such as `claude`), once per threshold for the same window. One that couldn't be delivered to any device is sent again the next time numbers arrive.
-- A `⚠` appears next to the account's name when the numbers are more than 30 minutes old, or when the collecting machine attached a `notice`.
+- A `⚠` appears next to the account's name when the numbers are at least 30 minutes old, or when the collecting machine attached a `notice`.
 
 ## Machine heartbeats
 

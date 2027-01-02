@@ -117,3 +117,5 @@ Which hook sends what is in [docs/events.md](../docs/events.md). How the script 
 ```sh
 node --test "test/*.test.mjs"
 ```
+
+When the PID is unknown, a session stays live through exactly seven days since the last update. Turn records also expire only after seven days. The JSON cases in `test/` define shared boundaries for the hooks, backend and Android tests. Update any copies in neighboring checkouts when changing these cases.

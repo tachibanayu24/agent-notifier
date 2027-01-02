@@ -185,3 +185,11 @@ internal fun EmptyBody(message: String) {
         Text(text = message, style = mono(Muted, 11))
     }
 }
+
+internal fun UsageLevel.color(normal: Color = Blue): Color = when (this) {
+    UsageLevel.Normal -> normal
+    UsageLevel.High -> WaitingColor
+    UsageLevel.Critical -> Red
+}
+
+internal fun UsageWindowRow.cellColor(index: Int) = if (index < filled) gaugeLevel(index).color() else Rule
