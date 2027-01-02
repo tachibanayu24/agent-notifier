@@ -29,7 +29,7 @@ class UsageAgentTest {
 
     @Test
     fun gaugeFillsInProportionAndShowsAtLeastOneCellWhenUsed() {
-        assertEquals(listOf(0, 1, 5, 8, 10, 10), listOf(0, 1, 50, 78, 100, 140).map { gaugeFilled(it) })
+        assertEquals(listOf(0, 1, 5, 8, 10, 10), listOf(0, 1, 50, 78, 100, 140).map { gaugeFilled(it.toDouble()) })
     }
 
     @Test
@@ -99,7 +99,7 @@ class UsageRowsTest {
         assertEquals("12m", formatRemaining(12 * 60_000L))
         assertEquals("4h59", formatRemaining(4 * hour + 59 * 60_000L))
         assertEquals("5d02h", formatRemaining(5 * day + 2 * hour))
-        assertEquals("0m", formatRemaining(-5))
+        assertEquals("reset", formatRemaining(-5))
     }
 
     @Test
@@ -121,11 +121,11 @@ class UsageRowsTest {
     }
 
     @Test
-    fun forecastShowsOnlyWhenTheLimitWouldBeExceeded() {
+    fun forecastShowsEvenBelowTheLimit() {
         // 7 日の枠で 2 日たって 40% なら、このままだと 140%
         assertEquals(140, forecast(UsageWindow("7d", null, 40.0, now + 5 * day), now))
         // 2 日たって 20% なら 70% で収まる
-        assertNull(forecast(UsageWindow("7d", null, 20.0, now + 5 * day), now))
+        assertEquals(70, forecast(UsageWindow("7d", null, 20.0, now + 5 * day), now))
     }
 
     @Test
@@ -155,7 +155,7 @@ class UsageRowsTest {
         assertNull(usageCaution(null, null, now))
         assertNull(usageCaution(null, now - 29 * minute, now))
         assertEquals("30m ago", usageCaution(null, now - 30 * minute, now))
-        assertEquals("1d ago", usageCaution(null, now - 30 * hour, now))
+        assertEquals("30h ago", usageCaution(null, now - 30 * hour, now))
         assertEquals("last-known numbers", usageCaution("last-known numbers", now, now))
         val parsed = UsageJson.parse(
             """{"now": $now, "accounts": [{"name": "codex", "windows": [], "notice": "paused", "updated_at": ${now - hour}}]}""",

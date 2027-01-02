@@ -27,7 +27,7 @@ class FormatElapsedTest {
 
     @Test
     fun minutes() {
-        assertEquals("1m", formatElapsed(MIN))
+        assertEquals("now", formatElapsed(MIN))
         assertEquals("3m", formatElapsed(3 * MIN + 59 * SEC))
         assertEquals("59m", formatElapsed(59 * MIN + 59 * SEC))
     }
@@ -41,7 +41,7 @@ class FormatElapsedTest {
 
     @Test
     fun days() {
-        assertEquals("1d", formatElapsed(DAY))
+        assertEquals("24h", formatElapsed(DAY))
         assertEquals("12d", formatElapsed(12 * DAY + 5 * HOUR))
     }
 }

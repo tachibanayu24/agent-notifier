@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseUsage, usageAlerts, withoutUnsent, type Alerted, type UsageAccount } from '../src/usage.ts'
@@ -170,4 +171,18 @@ test('新しい枠の通知を送れなかったとき、前の枠の通知済�
   const { alerts, alerted } = usageAlerts(before, accounts, at)
   const kept = withoutUnsent(before, alerted, alerted, alerts)
   assert.equal(usageAlerts(kept, accounts, at).alerts.length, 1)
+})
+
+test('共通表の使用率と残り時間で通知する', () => {
+  const now = 1_800_000_000_000
+  const cases = (name: string) => JSON.parse(readFileSync(new URL(`../../hooks/test/${name}-cases.json`, import.meta.url), 'utf8'))
+  const alert = (used: number, seconds: number) => usageAlerts({}, [{
+    ...claude, windows: [{ label: '5h', scope: null, used, resets_at: now + seconds * 1000 }],
+  }], now).alerts[0]
+  for (const { used, alert: expected } of cases('usage').levels) {
+    assert.equal(alert(used, 60)?.title ?? null, expected === null ? null : `[${expected}%] claude 5h`)
+  }
+  for (const { seconds, notice } of cases('duration')) {
+    assert.equal(alert(95, seconds)?.body ?? null, notice === null ? null : `リセットまで ${notice}`)
+  }
 })

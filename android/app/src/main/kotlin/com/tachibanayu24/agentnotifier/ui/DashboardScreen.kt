@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.tachibanayu24.agentnotifier.R
 import com.tachibanayu24.agentnotifier.data.SessionState
 import com.tachibanayu24.agentnotifier.data.agentMark
-import com.tachibanayu24.agentnotifier.widget.Blue
+import com.tachibanayu24.agentnotifier.widget.cellColor
 import com.tachibanayu24.agentnotifier.widget.Frame
 import com.tachibanayu24.agentnotifier.widget.GAUGE_CELLS
 import com.tachibanayu24.agentnotifier.widget.IdleColor
@@ -60,14 +60,13 @@ import com.tachibanayu24.agentnotifier.widget.Red
 import com.tachibanayu24.agentnotifier.widget.Rule
 import com.tachibanayu24.agentnotifier.widget.USAGE_COLUMNS
 import com.tachibanayu24.agentnotifier.widget.UsageAccountRow
-import com.tachibanayu24.agentnotifier.widget.UsageLevel
 import com.tachibanayu24.agentnotifier.widget.UsageWindowRow
 import com.tachibanayu24.agentnotifier.widget.WaitingColor
 import com.tachibanayu24.agentnotifier.widget.WaitingTint
 import com.tachibanayu24.agentnotifier.widget.WidgetRow
 import com.tachibanayu24.agentnotifier.widget.WorkingColor
 import com.tachibanayu24.agentnotifier.widget.formatSyncTime
-import com.tachibanayu24.agentnotifier.widget.gaugeFilled
+import com.tachibanayu24.agentnotifier.widget.color
 import com.tachibanayu24.agentnotifier.widget.machineColorOf
 import com.tachibanayu24.agentnotifier.widget.machineInkOf
 import com.tachibanayu24.agentnotifier.widget.machineLabel
@@ -309,11 +308,7 @@ private fun AccountCell(account: UsageAccountRow, modifier: Modifier) {
 /** 枠 1 つ分。名前と残り時間、割合と見込み、ゲージの順 */
 @Composable
 private fun WindowBlock(window: UsageWindowRow) {
-    val color = when (window.level) {
-        UsageLevel.Normal -> Blue
-        UsageLevel.High -> WaitingColor
-        UsageLevel.Critical -> Red
-    }
+    val color = window.level.color()
     Column {
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(text = window.label, maxLines = 1, style = mono(Muted, 10))
@@ -321,12 +316,11 @@ private fun WindowBlock(window: UsageWindowRow) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(text = "${window.percent}%", style = mono(color, 16, bold = true))
-            window.forecast?.let { Text(text = "→$it%", maxLines = 1, style = mono(Red, 10)) }
+            window.forecastText?.let { Text(text = "→$it", maxLines = 1, style = mono(window.forecastLevel?.color(Muted) ?: Muted, 10)) }
         }
         // 端末の画面のメーターのように、升を並べる
-        val filled = gaugeFilled(window.percent)
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
-            repeat(GAUGE_CELLS) { i -> Box(Modifier.weight(1f).height(7.dp).background(if (i < filled) color else Rule)) }
+            repeat(GAUGE_CELLS) { i -> Box(Modifier.weight(1f).height(7.dp).background(window.cellColor(i))) }
         }
     }
 }

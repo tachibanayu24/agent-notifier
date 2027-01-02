@@ -457,7 +457,9 @@ export function forget(dir, sessionId) {
 }
 
 /** プロセスの分からないセッションを、出来事が届かなくなってから、動いているものとして扱う長さ */
-const UNKNOWN_FOR_MS = 7 * 24 * 3600_000
+const SESSION_TTL_MS = 7 * 24 * 3600_000
+
+export const expired = (mtime, now) => now - mtime > SESSION_TTL_MS
 
 /**
  * フックが書き残したセッションのうち、生きているものの ID。分からなければ null。落ちたセッションのファイルは捨てる。
@@ -483,7 +485,7 @@ export function aliveTrackedSessionIds(dir, processStarts, now = Date.now()) {
     if (session.pid !== null) continue
     try {
       // 書き残したファイルは、出来事のたびに書き直す
-      if (now - statSync(join(dir, `${session.sessionId}.json`)).mtimeMs < UNKNOWN_FOR_MS) unknown.push(session.sessionId)
+      if (!expired(statSync(join(dir, `${session.sessionId}.json`)).mtimeMs, now)) unknown.push(session.sessionId)
     } catch {
       // ほかのフックが消した
     }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { SessionRow } from '../src/sessions.ts'
@@ -402,4 +403,19 @@ test('マシンやエージェントの無い出来事は、分かっている�
     [['', 'claude'], ['MacBook', null], ['MacBook', 'claude']])
   assert.deepEqual(backend.sent.map(({ data }) => [data.machine, data.agent ?? null]),
     [['MacBook', 'claude'], ['MacBook', null], ['', 'claude'], ['', null], ['', null]])
+})
+
+test('一覧と削除は共通表の生存期限を使う', async (t) => {
+  const cases = JSON.parse(readFileSync(new URL('../../hooks/test/retention-cases.json', import.meta.url), 'utf8'))
+  const backend = start(t, { devices: [] })
+  const at = Date.now()
+  let now = at
+  t.mock.method(Date, 'now', () => now)
+  await backend.post('/v1/events', { ...wait, at })
+  for (const row of cases) {
+    now = at + row.seconds * 1000
+    assert.equal((await backend.get('/v1/sessions')).body.sessions.length, Number(row.alive))
+    await Promise.all(backend.background)
+    assert.equal(backend.db.query('SELECT * FROM sessions').length, Number(row.alive))
+  }
 })

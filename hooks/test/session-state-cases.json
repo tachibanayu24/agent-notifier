@@ -4,6 +4,12 @@
     "turn": "本体の手番。running（途中）、ended（終わった）、waiting（本人の返事を待っている）",
     "background": "手番の外で実行中の作業。subagent、workflow は、完了すると本人の入力が無くても本体の手番が再開される。shell は再開されない（終わらないものがある）"
   },
+  "names": [
+    {"state":"working","board":"busy","sidebar":"working","android":"RUN"},
+    {"state":"idle","board":"idle","sidebar":"idle","android":"IDLE"},
+    {"state":"waiting","board":"waiting","sidebar":"needs_input","android":"WAIT"},
+    {"state":"unknown","board":"unknown","sidebar":null,"android":"IDLE"}
+  ],
   "cases": [
     { "name": "手番の途中", "turn": "running", "background": [], "state": "working" },
     { "name": "手番の途中で、サブエージェントも実行中", "turn": "running", "background": ["subagent"], "state": "working" },

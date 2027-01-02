@@ -25,7 +25,7 @@
 - **Every session at a glance.** The widget and the app list the sessions on all your machines, waiting ones first, each with its agent's logo and workspace (and the session's title, for Claude Code). The machine name, agent and session ID together identify a session. Two agents or machines can use the same ID without sharing a row or replacing each other's notifications.
 - **Notifications that clear themselves.** Answer on the computer and the `[WAIT]` on the phone goes away. A session that crashed without saying goodbye disappears from the list.
 - **Only sessions someone is sitting at.** `claude -p`, the Agent SDK, `codex exec` and `agy -p` are left out. Subagents report only when they wait for you.
-- **Usage limits.** A second widget shows how much of each plan's window is used, when it resets, and a warning when the current pace would go over it. You're notified at 90% and 100%.
+- **Usage limits.** A second widget shows how much of each plan's window is used, when it resets, and the projected usage at reset based on the pace at the last observation. You're notified at 90% and 100%.
 - **A machine that went quiet.** An always-on machine that stops sending heartbeats gets a `[DOWN]`, and an `[UP]` when it's back.
 - **Read-only on purpose.** It doesn't approve, type or end anything. That is what the agents' own remote features are for; this tells you when to open them.
 - **Yours alone.** The backend runs on your own Cloudflare account and your own Firebase project. There's no shared service and no telemetry.

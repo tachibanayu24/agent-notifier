@@ -61,9 +61,9 @@ fun formatElapsed(elapsedMs: Long): String {
     val hours = minutes / 60
     val days = hours / 24
     return when {
-        minutes < 1 -> "now"
+        elapsedMs < 90_000 -> "now"
         hours < 1 -> "${minutes}m"
-        days < 1 -> "${hours}h"
+        days < 2 -> "${hours}h"
         else -> "${days}d"
     }
 }

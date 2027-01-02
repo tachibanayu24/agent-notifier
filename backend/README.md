@@ -77,7 +77,7 @@ The key is `(machine, agent, session_id)` for state, ordering, retries and notif
 - `alive` lists, per agent, the IDs of the sessions alive on the machine. For each agent present, rows that aren't in the list and have only received events earlier than `at` are removed. An invalid session ID discards that agent's entire list. Leave out an agent whose list isn't known.
 - `session_id` holds letters, digits, `_` and `-` only (rejected otherwise), so that it can't collide with the keys of other notifications (`machine:…`, `usage:…`).
 - `url` is accepted only when it starts with `https://` and is ASCII.
-- The session list and the five-minute sweep remove rows after seven days of inactivity. The sweep skips expired messages.
+- The list includes sessions last updated exactly seven days ago. The list and the five-minute sweep remove older rows. The sweep skips expired messages.
 - `machine_color` is the color that stands for the machine, as `#rrggbb` (optional; anything else is ignored). The app and the widget paint the machine's label with it.
 - Length limits: `machine` 80 and `session_id` 200 (rejected beyond that), `workspace` and `name` 120, `cwd` 1000, `url` 500 characters.
 
