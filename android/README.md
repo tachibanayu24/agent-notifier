@@ -29,6 +29,8 @@ AGENT_NOTIFIER_SHARED_SECRET=<the same value as the backend's SHARED_SECRET>
 
 The `AGENT_NOTIFIER_*` values go into `BuildConfig` at build time and are copied to DataStore on first launch. If you leave them empty, enter them in the app's settings screen instead.
 
+Use an HTTPS base URL with a host and an optional path. Leave out credentials, query strings and fragments. Like the [hooks](../hooks/README.md), the app accepts HTTP only for `localhost`, `127.0.0.1` and `[::1]`. The same checks apply to settings, saved URLs and build defaults.
+
 A build made with these values contains your shared secret. Don't hand the APK to anyone.
 
 ## Install

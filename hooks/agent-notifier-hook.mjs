@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, aliveSessionIds } from './agents/index.mjs'
 import { afterAnswer, afterTurn } from './decide.mjs'
-import { MESSAGE_LIMIT, RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clip, inheritCache, loadConfig, machineCache, machineName, readWaiting, removeIfEmpty, sequence, setDeadline, stamp, stoppedByUser, takeWaiting, validSessionId, waitingDir, waitingRoot, workspaceTitle } from './lib.mjs'
+import { RETRIES, actorOf, addWaiting, announceWaiting, answered, backendUrl, dropWaiting, buildEvent, clearWaiting, clearWaitingExcept, clipMessage, inheritCache, loadConfig, machineCache, machineName, readWaiting, removeIfEmpty, sequence, setDeadline, stamp, stoppedByUser, takeWaiting, validSessionId, waitingDir, waitingRoot, workspaceTitle } from './lib.mjs'
 import { lastTurn, recordTurn } from './turns.mjs'
 
 const home = process.env.HOME || homedir()
@@ -124,7 +124,7 @@ async function handle(agent, input, { config, url, where }, marker, at, startedS
     // 書き直せなかったら、ほかの通知のフックが先に書き直したか、答えが先に出た。ほかの待ちの通知かもしれないので、選び直す
     const find = () => (event === 'wait' ? (agent.announces?.(input, readWaiting(marker), at) ?? null) : null)
     let known = find()
-    if (!known) added = addWaiting(marker, { ...agent.waitingFor(input), message: typeof message === 'string' ? clip(message, MESSAGE_LIMIT) : null })
+    if (!known) added = addWaiting(marker, { ...agent.waitingFor(input), message: clipMessage(message) })
     for (let i = 0; known && !added && i < RETRIES; i++) {
       added = announceWaiting(marker, known)
       if (!added) known = find()

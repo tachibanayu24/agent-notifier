@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.UUID
 
 data class Config(
@@ -18,6 +20,23 @@ data class Config(
     val sharedSecret: String,
     val deviceId: String,
 )
+
+private val localBackend = Regex("""^http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/|$)""")
+
+/** API のパスを末尾に付ける送信先。hooks と同じく HTTP はループバックだけに許可する */
+fun backendUrl(value: String): String? {
+    val url = value.trim().trimEnd('/')
+    if (!url.startsWith("https://") && !localBackend.containsMatchIn(url)) return null
+    return try {
+        val uri = URI(url)
+        url.takeIf {
+            !uri.host.isNullOrEmpty() && uri.port <= 65535 &&
+                uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null
+        }
+    } catch (_: URISyntaxException) {
+        null
+    }
+}
 
 private val Context.dataStore by preferencesDataStore("agent_notifier_config")
 
@@ -30,18 +49,19 @@ object ConfigStore {
         // ディスクの破損で IOException が出ても、未設定として扱って落とさない
         .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
         .map { prefs ->
-            val url = prefs[K_BACKEND].orEmpty()
+            val url = backendUrl(prefs[K_BACKEND].orEmpty()) ?: return@map null
             val secret = prefs[K_SECRET].orEmpty()
             val deviceId = prefs[K_DEVICE_ID].orEmpty()
-            if (url.isBlank() || secret.isBlank() || deviceId.isBlank()) null
+            if (secret.isBlank() || deviceId.isBlank()) null
             else Config(url, secret, deviceId)
         }
 
     suspend fun current(context: Context): Config? = flow(context).first()
 
     suspend fun save(context: Context, url: String, secret: String) {
+        val backend = backendUrl(url) ?: return
         context.dataStore.edit { prefs ->
-            prefs[K_BACKEND] = url.trim().trimEnd('/')
+            prefs[K_BACKEND] = backend
             prefs[K_SECRET] = secret.trim()
             if (prefs[K_DEVICE_ID].isNullOrBlank()) {
                 prefs[K_DEVICE_ID] = UUID.randomUUID().toString()

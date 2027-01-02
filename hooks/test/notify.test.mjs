@@ -64,6 +64,12 @@ test('呼ぶ内容に、マシン、場所、セッション、開く先を入�
   })
 })
 
+test('呼び出しの理由は先頭の空白と改行を除いてから切り詰める', () => {
+  const message = ' \n'.repeat(500) + '許可が要ります'
+  const got = buildCall(message, { agent: null, env: {}, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
+  assert.equal(got.message, '許可が要ります')
+})
+
 test('セッションの外から呼んだときは、セッションと開く先を付けない', () => {
   const got = buildCall('理由', { agent: null, env: {}, config: { AGENT_NOTIFIER_MACHINE: 'mini' }, cwd: '/x', workspace: null })
   assert.equal(got.agent, null)

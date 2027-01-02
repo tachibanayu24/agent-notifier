@@ -71,6 +71,9 @@ const sessionId = (value: unknown): string | null => {
 const cutText = (value: unknown, max: number): string | null =>
   typeof value === 'string' && value.length > 0 ? clip(value, max) : null
 
+const cutMessage = (value: unknown): string | null =>
+  typeof value === 'string' ? cutText(value.trimStart(), LIMITS.message) : null
+
 /** 長さを `max` 文字までにする。絵文字の途中で切ると、FCM に送れない文字列になる */
 export const clip = (value: string, max: number): string => value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
 
@@ -145,7 +148,7 @@ export function parseEvent(body: unknown): HookEvent | null {
     workspace: cutText(b.workspace, LIMITS.workspace),
     name: cutText(b.name, LIMITS.name),
     url: httpsUrl(b.url),
-    message: cutText(b.message, LIMITS.message),
+    message: cutMessage(b.message),
     turn_seconds: typeof b.turn_seconds === 'number' && Number.isFinite(b.turn_seconds) ? b.turn_seconds : null,
     ...parseAlive(b.alive),
   }
@@ -185,7 +188,7 @@ interface Place {
 const LABELS = { done: '[DONE]', wait: '✋ [WAIT]', fail: '⚠️ [FAIL]', help: '🆘 [HELP]', note: '📣 [NOTE]' }
 
 function titleFor(label: keyof typeof LABELS, place: Place, machineCount: number): string {
-  const name = place.workspace ?? place.cwd.split('/').filter(Boolean).pop() ?? place.machine
+  const name = place.workspace?.trim() ? place.workspace : place.cwd.split('/').filter(Boolean).pop() ?? place.cwd
   const machine = machineCount > 1 && place.machine ? ` · ${place.machine}` : ''
   return `${LABELS[label]} ${clip(name, LIMITS.workspace)}${machine}`
 }
@@ -243,8 +246,8 @@ export function parseCall(body: unknown): CallRequest | null {
   const b = body as Record<string, unknown>
   const machine = machineName(b.machine)
   const cwd = cutText(b.cwd, LIMITS.cwd)
-  const message = cutText(b.message, LIMITS.message)
-  if (!machine || !cwd || !message || cut(message) === '') return null
+  const message = cutMessage(b.message)
+  if (!machine || !cwd || !message) return null
   return {
     machine,
     agent: agentId(b.agent),

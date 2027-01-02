@@ -35,6 +35,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.tachibanayu24.agentnotifier.data.Config
+import com.tachibanayu24.agentnotifier.data.backendUrl
 import com.tachibanayu24.agentnotifier.notification.NotifyKind
 import com.tachibanayu24.agentnotifier.ui.theme.Success
 import com.tachibanayu24.agentnotifier.ui.theme.Failure
@@ -55,15 +56,14 @@ fun SettingsScreen(
     var url by rememberSaveable(config) { mutableStateOf(config?.backendUrl.orEmpty()) }
     var secret by rememberSaveable(config) { mutableStateOf(config?.sharedSecret.orEmpty()) }
 
-    val urlError = url.trim().let {
-        if (it.isNotEmpty() && !it.startsWith("https://")) "https:// で始めてください" else null
-    }
+    val backend = backendUrl(url)
+    val urlError = if (url.isNotBlank() && backend == null) "バックエンドの URL を確認してください" else null
     val secretError = secret.trim().let {
         if (it.isNotEmpty() && it.length < MIN_SECRET_LENGTH) "$MIN_SECRET_LENGTH 文字以上にしてください" else null
     }
-    val changed = url.trim().trimEnd('/') != config?.backendUrl || secret.trim() != config?.sharedSecret
+    val changed = backend != config?.backendUrl || secret.trim() != config?.sharedSecret
     // 登録に失敗したあとは、入力を変えていなくても、もう一度登録できるようにする
-    val canSave = url.isNotBlank() && secret.isNotBlank() && urlError == null && secretError == null &&
+    val canSave = backend != null && secret.isNotBlank() && secretError == null &&
         (changed || registration is Registration.Failed) && registration != Registration.InProgress
 
     Column(
